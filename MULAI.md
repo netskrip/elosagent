@@ -1,0 +1,241 @@
+# MULAI.md — Standar Proyek ElosAgent
+
+> Baca file ini SETIAP KALI memulai sesi baru.
+> File ini adalah **single source of truth** untuk konteks proyek, keputusan, dan standar.
+
+---
+
+## 1. Project Overview
+
+**ElosAgent** — Web IDE lokal untuk vibe coding. UI ala Tasklet, konsep ala opencode/Cursor, jalan di `localhost`, single-user, self-host.
+
+**Visi:**
+- Aplikasi yang "pintar" bukan dari model AI-nya, tapi dari **harness + learning system** di sekelilingnya.
+- User cukup **mengarahkan** — system yang kerja, belajar, dan makin pintar seiring waktu.
+- **Gak perlu ganti chat & gak perlu ngulang** — compaction + memory vault + instincts.
+
+**Tujuan jangka pendek:** Milestone 0 — skeleton backend + frontend tersambung.
+
+---
+
+## 2. Struktur File
+
+```
+D:\Elha\elosagent\
+│
+├── MULAI.md              ← (INI FILE) — baca dulu tiap sesi baru
+├── PRD.md                ← Spesifikasi produk (APA yang dibangun) — v2
+├── RESEARCH.md           ← Knowledge base riset (KENAPA & BAGAIMANA)
+├── DECISIONS.md          ← Log keputusan arsitektur & desain (6 keputusan)
+├── CHANGELOG.md          ← Log perubahan per milestone (M0, M2, M2b, M2c)
+├── STRESSTEST.md         ← Uji ketahanan harness (S1–S15) — use-case nyata + log temuan
+├── start.bat             ← Double klik buat jalanin app (auto-install kalau perlu)
+├── install.bat            ← Install dependencies aja (kalau mau manual)
+├── package.json          ← Root workspace monorepo (npm workspaces)
+├── tsconfig.base.json    ← Base TypeScript config
+├── .gitignore
+│
+├── backend/              ← Backend lokal (Node + Express + TS)
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── .env              ← API key (jangan commit)
+│   ├── .env.example
+│   └── src/
+│       ├── index.ts      ← Server: Express + socket.io + REST API + WebSocket agent + memory API
+│       ├── provider.ts   ← Multi-provider manager (CRUD, activate, key masking)
+│       ├── agent.ts      ← Agent loop (LLM → tool → loop → stream) + verification + memory + compaction
+│       ├── tools.ts      ← 20 tools: file ops, shell, memory vault, browser
+│       └── browser.ts    ← Playwright manager (console/network buffer, text-based)
+│
+├── frontend/             ← Frontend web (React + Vite + TS)
+│   ├── package.json
+│   ├── tsconfig.json
+│   ├── vite.config.ts
+│   ├── index.html
+│   ├── public/
+│   │   └── favicon.svg
+│   └── src/
+│       ├── main.tsx       ← Entry point
+│       ├── App.tsx        ← Root: 3-screen flow (workspace → provider → ide)
+│       ├── styles.css     ← Global styles (navy/krem/coral/gold theme, ~1000+ baris)
+│       └── components/
+│           ├── WorkspaceSelect.tsx  ← Screen 1: pilih folder project
+│           ├── ProviderSetup.tsx    ← Screen 2: setup provider pertama
+│           ├── ProviderSettings.tsx ← Modal: manage multi-provider
+│           ├── FileTree.tsx         ← Sidebar: recursive file tree
+│           ├── ChatPanel.tsx        ← Streaming chat + tool calls + markdown
+│           └── TerminalPanel.tsx    ← Placeholder untuk M1
+│
+├── node_modules/
+└── package-lock.json
+```
+
+---
+
+## 3. Status Proyek Saat Ini
+
+- **Fase:** Stabilization — 3 ronde stress test GUI (62 issues found, 25 fixed). UI minimalist premium.
+- **Roadmap:** ~~M7–M11~~ ✅ → ~~UI Redesign~~ ✅ → ~~Chat persistence~~ ✅ → ~~Multi-session + Tools panel + Diff~~ ✅ → ~~Multi-workspace tabs~~ ✅ → ~~Background Explore~~ ✅ → ~~Stress test R1-R3~~ ✅
+- **Port:** Frontend `:3105` (ELOS), Backend `:7676`
+- **Layout:** [Files sidebar (dark navy, resizable)] | Chat KIRI (session tabs) | Workspace KANAN (tab: Preview / Code / Tools / **Explore** / Memory / Learning). Panel bisa **drag-resize**. Theme: Navy/Krem/Coral/Gold. Font: Inter + JetBrains Mono.
+- **Frontend components:** 14 (WorkspaceSelect, ProviderSetup, ProviderSettings, EditorPanel, FileTree, ChatPanel, TerminalPanel, MemoryPanel, PreviewPanel, LearningPanel, ToolsPanel, DiffEditorPanel, **ExplorePanel**)
+- **Backend files:** 16 (+chat persistence, +**explore.ts**, +**session.ts**)
+- **Multi-workspace tabs:** Tab bar di header → buka banyak project sekaligus. Setiap tab punya state sendiri (tree, chat, editor, tools, diffs). **Persist 2-lapis**: localStorage + `~/.elosagent/session.json` (survive close browser & ganti browser).
+- **Background Explore:** Auto-scan codebase saat buka workspace baru — stack detection, structure tree, file groups. **Zero LLM token**, non-blocking, abortable.
+- **Multiple chat sessions:** Tab bar di chat → + baru, ✕ tutup, switch antar session (disabled saat agent running).
+- **Tools execution:** Real-time activity log di panel kanan (tab 🔧 Tools) — auto-open + auto-scroll saat tool jalan. Chat **bersih** (hanya text).
+- **Chat bubble:** User = putih + accent coral kanan. Assistant = cream tint + accent gold kiri. Minimalist premium.
+- **Diff view:** Saat agent edit file → auto-switch ke Code tab, tampil diff hijau `+` / merah `-` dengan gutter line numbers.
+- **Shell adaptif:** Deteksi Git Bash di Windows → Unix commands (tail, grep, cat) langsung jalan. Fallback: mapping ke PowerShell + error hint.
+- **Pre-installed:** Playwright Chromium auto-install via `postinstall`. Agent tidak perlu install apa-apa.
+- **Storage:** NO DB. Provider → `~/.elosagent/providers.json`. Session → `~/.elosagent/session.json`. Memory → `.webide/memory/*.md`. Chat → `.webide/chat/conversation.json`. Tools → `.webide/chat/tools.json`.
+- **File yang sudah ada:**
+  - ✅ `PRD.md`, `RESEARCH.md`, `MULAI.md`, `DECISIONS.md`, `CHANGELOG.md`, `STRESSTEST.md`
+  - ⬜ `ARCHITECTURE.md`
+  - ✅ Backend + Frontend lengkap
+
+---
+
+## 4. Standar Update File .md
+
+Setiap kali mengubah file `.md`, ikuti aturan ini:
+
+### 4.1 PRD.md (Spesifikasi Produk)
+- Hanya diubah jika ada **perubahan keputusan** fitur/scope/arsitektur.
+- Setiap perubahan = update `## Versi` di bawah judul.
+- Jangan hapus — tulis ulang bagian yang berubah.
+
+### 4.2 RESEARCH.md (Knowledge Base)
+- **APPEND ONLY** — tidak pernah hapus konten lama.
+- Tambah referensi baru:
+  1. Tambah baris di `§1 Daftar Referensi` (tabel).
+  2. Tulis ringkasan mekanisme di `§2` sebagai sub-bagian baru.
+  3. Update `§3 Sintesis` jika ada temuan baru.
+  4. Update `§4 Checklist Implementasi` jika relevan.
+- Format entry baru: `### R{n} — Nama Sumber` dengan sub-bagian `**Mekanisme:**` dan `**Kenapa membantu:**`.
+
+### 4.3 MULAI.md (File Ini)
+- Diubah hanya jika:
+  - Struktur file berubah.
+  - Standar/sop berubah.
+  - Status proyek berubah (milestone selesai).
+- **Jaga tetap RINGKAS** — < 200 baris. Detail di file lain.
+
+### 4.4 ARCHITECTURE.md (Arsitektur Teknis)
+- Dibuat saat Milestone 0 selesai.
+- Berisi: struktur folder, data flow, component tree, teknologi.
+- Update saat ada perubahan arsitektur signifikan.
+
+### 4.5 DECISIONS.md (Keputusan)
+- Setiap keputusan arsitektur/desain dicatat.
+- Format:
+  ```markdown
+  ## YYYY-MM-DD — Judul Keputusan
+  **Konteks:** ...
+  **Opsi:** ...
+  **Keputusan:** ...
+  **Alasan:** ...
+  **Konsekuensi:** ...
+  ```
+
+### 4.6 CHANGELOG.md (Log Perubahan)
+- Setiap milestone selesai → catat apa yang berubah.
+- Format: `## M{n} — YYYY-MM-DD` dengan sub-bagian `Added`, `Changed`, `Fixed`.
+
+---
+
+## 5. Alur Kerja Standar
+
+### 5.0 Cara Jalankan
+1. **Install:** double klik `install.bat` (atau `start.bat` — auto-install kalau perlu)
+2. **Jalankan:** double klik `start.bat`
+3. **Buka:** `http://localhost:3105` di browser
+4. **Pilih folder project** → **Setup provider (API key lewat web UI)** → **Mulai coding**
+
+> Port: Frontend `:3105` (elos), Backend `:7676`. Semua tools (Playwright, TypeScript, dll) otomatis terinstall. API key diisi lewat web UI, **tidak perlu edit `.env` manual**.
+
+### 5.1 Memulai sesi baru
+1. Baca `MULAI.md` (file ini).
+2. Baca `PRD.md` untuk paham scope.
+3. Baca `DECISIONS.md` untuk paham keputusan sebelumnya.
+4. Baca `CHANGELOG.md` untuk tau progress terakhir.
+5. Lanjutkan milestone sesuai prioritas.
+
+### 5.2 Menambah fitur
+1. Cek PRD — fitur ini termasuk di mana?
+2. Cek DECISIONS — ada keputusan terkait sebelumnya?
+3. Implementasi.
+4. Update CHANGELOG.
+5. Update MULAI.md §3 (Status Proyek) jika milestone berubah.
+
+### 5.3 Melakukan riset
+1. Cek RESEARCH.md §1 — sudah pernah di-riset? kalau sudah, baca ringkasannya.
+2. Kalau baru → tambah ke RESEARCH.md (append).
+3. Update PRD jika riset mengubah keputusan.
+
+---
+
+## 6. Prinsip Arsitektur (dari Research)
+
+Prinsip ini **WAJIB** dipegang dalam setiap keputusan teknis:
+
+### P1: Context window adalah resource paling mahal
+Semua desain harus meminimalkan token di context window. Jika informasi tidak diperlukan untuk turn saat ini → taruh di disk, di script, atau di window terpisah.
+
+### P2: Lazy-load hampir semua hal
+Hanya system prompt & rules inti yang always-on. Tools, skills, workflow → load saat dibutuhkan.
+
+### P3: Ringkas hasil tool, jangan paste mentah
+Log, screenshot, error → diringkas sebelum masuk context. Context awet 2–3× lebih lama.
+
+### P4: Tulis ke disk sebelum kompaksi
+Semua keputusan, progress, blocker harus di-persist sebelum context di-clear.
+
+### P5: Agent jangan nebak — jalankan & verifikasi
+Setiap output harus di-test (run command, buka browser) sebelum dianggap selesai. Self-correct loop.
+
+### P6: Setiap koreksi user adalah data training
+Simpan pola koreksi → jadi instinct dengan confidence. User makin sering pakai → app makin pintar.
+
+### P7: Satu chat = banyak sesi model
+UI tidak boleh merefleksikan batas context window. Backend otomatis compact + resume.
+
+---
+
+## 7. Teknologi
+
+| Layer | Pilihan | Status |
+|---|---|---|
+| Bahasa | TypeScript (full-stack) | ✅ Final |
+| Backend runtime | Node.js | ✅ Final |
+| Frontend | React + Vite + TS | ✅ Final |
+| Editor | Monaco (`@monaco-editor/react`) | ✅ Final — auto language, Ctrl+S save |
+| Terminal | @xterm/xterm + node-pty | ✅ Final — PowerShell/Bash via WebSocket |
+| Browser testing | Playwright | ✅ Final — text-based, console/network buffer |
+| Memory | Markdown vault (seperti ECC) | ✅ Final — memory vault + instincts + learning system |
+| LLM Provider | OpenAI-compatible (multi-provider) | ✅ Final — OpenRouter, Together, Groq, Ollama, dll |
+
+---
+
+## 8. Referensi Cepat
+
+| Butuh | Baca |
+|---|---|
+| Spesifikasi fitur | `PRD.md` |
+| Kenapa begini & riset | `RESEARCH.md` |
+| Status proyek saat ini | `MULAI.md §3` |
+| Uji ketahanan harness | `STRESSTEST.md` |
+| Putusannya gimana | `DECISIONS.md` |
+| Apa yang berubah | `CHANGELOG.md` |
+| Arsitektur detail | `ARCHITECTURE.md` |
+| Standar update file | `MULAI.md §4` |
+
+---
+
+## 9. Versi File Ini
+
+- **v1 — 2026-07-29:** Dokumen dibuat. Standar proyek awal.
+- **v2 — 2026-07-29:** Update struktur file (6 komponen frontend, 4 file backend). Update status M2c. Update teknologi (multi-provider).
+- **v3 — 2026-07-30:** UI Upgrade — ChatPanel redesign (Stop/Resend/Lihat Proses), tema navy/krem/coral/gold, font Inter+JetBrains Mono, system notification styling, layout fix workspace-content. Tabel teknologi: Playwright & Memory → ✅.
+- **v4 — 2026-07-31:** UI Redesign total — prototype style (dark sidebar, chat bubble putih, input rounded), project explorer tree, toggle panel per panel, file error 500 fix, chat persistence, multiple sessions, Tools panel, pill tool calls, diff view, system notification font monospace + strip tag, clear chat.
+- **v5 — 2026-07-31:** Multi-workspace tabs (persist 2-lapis: localStorage + backend session.json). Background Explore agent (zero-LLM scan). Chat bubble minimalist premium (user putih/coral, assistant cream/gold). Drag-resize panel. Choice buttons. Shell adaptif (Git Bash detection). Pre-installed Playwright. Port 3105/7676. Provider+model di bubble. 3 ronde stress test GUI (62 issues, 25 fixed). Rich markdown (header, tabel, list, bold/italic). Tools auto-open. Working bar "Lihat Tools" button.

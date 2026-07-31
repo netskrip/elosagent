@@ -1,0 +1,21 @@
+{
+  "name": "elosagent",
+  "private": true,
+  "version": "0.0.1",
+  "description": "Web IDE lokal untuk vibe coding — canggih, hemat token, gak perlu ngulang",
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:backend": "npm run dev -w backend",
+    "dev:frontend": "npm run dev -w frontend",
+    "build": "npm run build -w backend && npm run build -w frontend",
+    "postinstall": "npx playwright install chromium"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0",
+    "typescript": "^5.7.0"
+  }
+}
