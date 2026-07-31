@@ -13,6 +13,10 @@ import ProviderSetup from './components/ProviderSetup';
 import ProviderSettings from './components/ProviderSettings';
 import WorkspaceSelect from './components/WorkspaceSelect';
 import ExplorePanel from './components/ExplorePanel';
+import CommitModal from './components/CommitModal';
+import PushToGitHubModal from './components/PushToGitHubModal';
+import HistoryModal from './components/HistoryModal';
+import CreatePRModal from './components/CreatePRModal';
 
 type WorkspaceTab = 'preview' | 'code' | 'tools' | 'explore' | 'memory' | 'learning';
 
@@ -27,10 +31,19 @@ type AppScreen = 'workspace' | 'provider-setup' | 'ide';
 
 interface DiffEntry { path: string; action: 'write' | 'edit'; oldContent: string; newContent: string; ts: number; }
 
+interface GithubMeta {
+  owner: string;
+  repo: string;
+  branch: string;
+  defaultBranch: string;
+}
+
 interface WorkspaceState {
   id: string;
   path: string;
   name: string;
+  type: 'local' | 'github';
+  github?: GithubMeta;
   fileTree: FileNode[];
   activeTab: WorkspaceTab;
   selectedFile: string | null;
@@ -38,10 +51,19 @@ interface WorkspaceState {
   toolCalls: ToolCallDisplay[];
   diffs: DiffEntry[];
   activeDiffIdx: number;
+  stagingCount?: number;   // number of changed files in staging
 }
 
 let wsCounter = 0;
 function newWsId() { return `ws-${++wsCounter}`; }
+
+// Backend workspace identifier: local = path, github = "owner/repo @ branch"
+function backendWsPath(w: WorkspaceState): string {
+  if (w.type === 'github' && w.github) {
+    return `${w.github.owner}/${w.github.repo} @ ${w.github.branch}`;
+  }
+  return w.path;
+}
 
 export default function App() {
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -53,23 +75,40 @@ export default function App() {
   const [activeWsId, setActiveWsId] = useState('');
   const initRef = useRef(false);
 
+  // Refs mirroring state for use inside stable callbacks (useCallback with [])
+  const workspacesRef = useRef<WorkspaceState[]>([]);
+  const activeWsIdRef = useRef('');
+  workspacesRef.current = workspaces;
+  activeWsIdRef.current = activeWsId;
+
   // Save workspace tabs — only paths + active path (not on tree/tool/editor changes)
   const savedKeyRef = useRef('');
   useEffect(() => {
     if (!initRef.current) return; // don't save during restore
     if (workspaces.length === 0) return;
-    const paths = workspaces.map(w => w.path);
+    // Serialize each workspace: local = path, github = "gh:owner/repo@branch"
+    const paths = workspaces.map(w =>
+      w.type === 'github' && w.github
+        ? `gh:${w.github.owner}/${w.github.repo}@${w.github.branch}`
+        : w.path
+    );
     const active = workspaces.find(w => w.id === activeWsId);
+    const activeKey = active ? (active.type === 'github' && active.github
+      ? `gh:${active.github.owner}/${active.github.repo}@${active.github.branch}`
+      : active.path) : '';
     // Only persist when the set of paths or active path actually changed
-    const key = JSON.stringify([paths, active?.path || '']);
+    const key = JSON.stringify([paths, activeKey]);
     if (key === savedKeyRef.current) return;
     savedKeyRef.current = key;
     localStorage.setItem('elos-workspaces', JSON.stringify(paths));
-    if (active) localStorage.setItem('elos-active-ws', active.path);
+    if (active) localStorage.setItem('elos-active-ws', activeKey);
+    // Backend session only stores local paths (GitHub restored from localStorage)
+    const localPaths = workspaces.filter(w => w.type === 'local').map(w => w.path);
+    const localActive = active?.type === 'local' ? active.path : (localPaths[0] || '');
     fetch('/api/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ openWorkspaces: paths, activeWorkspace: active?.path || '' }),
+      body: JSON.stringify({ openWorkspaces: localPaths, activeWorkspace: localActive }),
     }).catch(() => {});
   }, [workspaces, activeWsId]);
 
@@ -97,6 +136,12 @@ export default function App() {
   };
 
   const [showSettings, setShowSettings] = useState(false);
+  const [showCommitModal, setShowCommitModal] = useState(false);
+  const [showPushModal, setShowPushModal] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showPRModal, setShowPRModal] = useState(false);
+  const [branches, setBranches] = useState<string[]>([]);
+  const [showBranchMenu, setShowBranchMenu] = useState(false);
   const [showFiles, setShowFiles] = useState(true);
   const [showWorkspace, setShowWorkspace] = useState(true);
   const [providerVersion, setProviderVersion] = useState(0);
@@ -193,14 +238,28 @@ export default function App() {
     document.addEventListener('mouseup', onMouseUp);
   };
 
-  // ── Socket ──────────────────────────────────────────
+  // ── Poll staging count for GitHub workspaces ──────
+  // Agent tools write to staging on the backend; the frontend can't know
+  // without an event, so we poll lightly (local, cheap). Only when a GitHub
+  // workspace is active.
   useEffect(() => {
-    const s = socketIO();
-    s.on('connect', () => setConnected(true));
-    s.on('disconnect', () => setConnected(false));
-    setSocket(s);
-    return () => { s.disconnect(); };
-  }, []);
+    if (activeWs?.type !== 'github' || !activeWs.github) return;
+    const { owner, repo, branch } = activeWs.github;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const res = await fetch(`/api/github/staging/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}`);
+        const data = await res.json();
+        if (!cancelled && data.buffer?.files) {
+          const count = Object.keys(data.buffer.files).length;
+          setWorkspaces(prev => prev.map(w => w.id === activeWsId ? { ...w, stagingCount: count } : w));
+        }
+      } catch { /* ignore */ }
+    };
+    tick();
+    const iv = setInterval(tick, 2000);
+    return () => { cancelled = true; clearInterval(iv); };
+  }, [activeWsId, activeWs?.type]);
 
   // ── Restore workspaces on load ──────────────────────
   const restoreDoneRef = useRef(false);
@@ -209,21 +268,48 @@ export default function App() {
     restoreDoneRef.current = true;
 
     const restoreFrom = (savedPaths: string[], activePath: string) => {
-      const restored: WorkspaceState[] = savedPaths.map(p => ({
-        id: newWsId(), path: p,
-        name: p.split('\\').pop() || p.split('/').pop() || 'project',
-        fileTree: [], activeTab: 'preview' as WorkspaceTab, selectedFile: null,
-        editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0,
-      }));
-      const activeWs = restored.find(w => w.path === activePath) || restored[0];
+      // Parse each entry: "gh:owner/repo@branch" → GitHub workspace, else local
+      const parseEntry = (p: string): WorkspaceState => {
+        if (p.startsWith('gh:')) {
+          const rest = p.slice(3);
+          const atIdx = rest.lastIndexOf('@');
+          if (atIdx > 0) {
+            const repoPath = rest.slice(0, atIdx);
+            const branch = rest.slice(atIdx + 1);
+            const slashIdx = repoPath.indexOf('/');
+            if (slashIdx > 0) {
+              const owner = repoPath.slice(0, slashIdx);
+              const repo = repoPath.slice(slashIdx + 1);
+              return {
+                id: newWsId(), path: `${owner}/${repo}`, name: repo, type: 'github' as const,
+                github: { owner, repo, branch, defaultBranch: branch },
+                fileTree: [], activeTab: 'preview' as WorkspaceTab, selectedFile: null,
+                editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0, stagingCount: 0,
+              };
+            }
+          }
+        }
+        return {
+          id: newWsId(), path: p, type: 'local' as const,
+          name: p.split('\\').pop() || p.split('/').pop() || 'project',
+          fileTree: [], activeTab: 'preview' as WorkspaceTab, selectedFile: null,
+          editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0, stagingCount: 0,
+        };
+      };
+
+      const restored: WorkspaceState[] = savedPaths.map(parseEntry);
+      const activeWs = restored.find(w => backendWsPath(w) === activePath || w.path === activePath) || restored[0];
       // Prevent save-effect from re-writing the same data right after restore
-      savedKeyRef.current = JSON.stringify([savedPaths, activeWs.path]);
+      savedKeyRef.current = JSON.stringify([savedPaths, backendWsPath(activeWs)]);
       setWorkspaces(restored);
       setActiveWsId(activeWs.id);
       initRef.current = true; // now allow saves for subsequent changes
       // Fetch trees; set backend workspace to the ACTIVE one only
-      for (const w of restored) fetchFileTree(w.path, w.id);
-      setTimeout(() => socket?.emit('chat:set-workspace', activeWs.path), 100);
+      for (const w of restored) {
+        if (w.type === 'github' && w.github) fetchGithubTree(w.github.owner, w.github.repo, w.github.branch, w.id);
+        else fetchFileTree(w.path, w.id);
+      }
+      setTimeout(() => socket?.emit('chat:set-workspace', backendWsPath(activeWs)), 100);
       fetch('/api/providers/status')
         .then(r => r.json())
         .then(data => setScreen(data.configured ? 'ide' : 'provider-setup'))
@@ -237,7 +323,6 @@ export default function App() {
       } catch { /* ignore */ }
       initRef.current = true; // nothing to restore — allow future saves
     };
-
     // Try backend session first (survives browser change)
     fetch('/api/session')
       .then(r => r.json())
@@ -251,15 +336,51 @@ export default function App() {
       .catch(tryLocalStorage);
   }, []);
 
+  // ── Socket ──────────────────────────────────────────
+  useEffect(() => {
+    const s = socketIO();
+    s.on('connect', () => setConnected(true));
+    s.on('disconnect', () => setConnected(false));
+    setSocket(s);
+    return () => { s.disconnect(); };
+  }, []);
+
+  // ── Poll staging count for GitHub workspaces ──────
+  // Agent tools write to staging on the backend; the frontend can't know
+  // without an event, so we poll lightly (local, cheap). Only when a GitHub
+  // workspace is active.
+  useEffect(() => {
+    if (activeWs?.type !== 'github' || !activeWs.github) return;
+    const { owner, repo, branch } = activeWs.github;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const res = await fetch(`/api/github/staging/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}`);
+        const data = await res.json();
+        if (!cancelled && data.buffer?.files) {
+          const count = Object.keys(data.buffer.files).length;
+          setWorkspaces(prev => prev.map(w => w.id === activeWsId ? { ...w, stagingCount: count } : w));
+        }
+      } catch { /* ignore */ }
+    };
+    tick();
+    const iv = setInterval(tick, 2000);
+    return () => { cancelled = true; clearInterval(iv); };
+  }, [activeWsId, activeWs?.type]);
+
   // ── Sync backend + reload tree when switching workspace tab ──
   useEffect(() => {
     if (!activeWs || !socket) return;
     // Emit after short delay to let ChatPanel remount + register listeners first
     const t = setTimeout(() => {
-      socket.emit('chat:set-workspace', activeWs.path);
+      socket.emit('chat:set-workspace', backendWsPath(activeWs));
     }, 50);
     if (activeWs.fileTree.length === 0) {
-      fetchFileTree(activeWs.path, activeWs.id);
+      if (activeWs.type === 'github' && activeWs.github) {
+        fetchGithubTree(activeWs.github.owner, activeWs.github.repo, activeWs.github.branch, activeWs.id);
+      } else {
+        fetchFileTree(activeWs.path, activeWs.id);
+      }
     }
     return () => clearTimeout(t);
   }, [activeWsId, socket]);
@@ -289,13 +410,27 @@ export default function App() {
     // Auto-open workspace panel if closed
     setShowWorkspace(true);
     try {
-      const res = await fetch(`/api/files/read?path=${encodeURIComponent(path)}`);
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-        setEditorContent(`// Error: ${errData.error || 'Failed to load file'}\n// ${path}`);
+      if (activeWs?.type === 'github' && activeWs.github) {
+        const { owner, repo, branch } = activeWs.github;
+        const res = await fetch(
+          `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file?branch=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}`
+        );
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+          setEditorContent(`// Error: ${errData.error || 'Failed to load file'}\n// ${path}`);
+        } else {
+          const data = await res.json();
+          if (data.content !== undefined) setEditorContent(data.content);
+        }
       } else {
-        const data = await res.json();
-        if (data.content !== undefined) setEditorContent(data.content);
+        const res = await fetch(`/api/files/read?path=${encodeURIComponent(path)}`);
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+          setEditorContent(`// Error: ${errData.error || 'Failed to load file'}\n// ${path}`);
+        } else {
+          const data = await res.json();
+          if (data.content !== undefined) setEditorContent(data.content);
+        }
       }
     } catch {
       setEditorContent('// Error loading file — connection failed');
@@ -305,11 +440,52 @@ export default function App() {
 
   const handleFileSave = useCallback(async (path: string, content: string) => {
     try {
-      await fetch('/api/files/write', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ path, content }),
-      });
+      // Get current ws type via ref to avoid stale closure
+      const ws = workspacesRef.current.find(w => w.id === activeWsIdRef.current);
+      if (ws?.type === 'github' && ws.github) {
+        const { owner, repo, branch } = ws.github;
+        // Read current file to get baseSha
+        let baseSha: string | null = null;
+        let baseCommitSha = '';
+        try {
+          const res = await fetch(
+            `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file?branch=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}`
+          );
+          if (res.ok) {
+            const data = await res.json();
+            baseSha = data.blobSha || null;
+            baseCommitSha = data.commitSha || '';
+          }
+        } catch { /* ignore */ }
+
+        const res = await fetch(
+          `/api/github/staging/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              path,
+              content,
+              writtenBy: 'editor',
+              baseSha,
+              baseCommitSha,
+            }),
+          }
+        );
+        if (res.ok) {
+          const data = await res.json();
+          // Update staging count
+          setWorkspaces(prev => prev.map(w => w.id === activeWsIdRef.current
+            ? { ...w, stagingCount: data.buffer ? Object.keys(data.buffer.files || {}).length : 0 }
+            : w));
+        }
+      } else {
+        await fetch('/api/files/write', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path, content }),
+        });
+      }
     } catch { /* ignore */ }
   }, []);
 
@@ -324,15 +500,24 @@ export default function App() {
       wsId = newWsId();
       isNew = true;
       const name = path.split('\\').pop() || path.split('/').pop() || 'project';
-      return [...prev, { id: wsId, path, name, fileTree: [], activeTab: 'explore' as WorkspaceTab, selectedFile: null, editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0 }];
+      return [...prev, { id: wsId, path, name, type: 'local', fileTree: [], activeTab: 'explore' as WorkspaceTab, selectedFile: null, editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0, stagingCount: 0 }];
     });
     // Set active synchronously (wsId computed in the functional update above)
     setActiveWsId(wsId);
     if (isNew) {
       fetchFileTree(path, wsId);
-      setTimeout(() => { socket?.emit('chat:set-workspace', path); socket?.emit('explore:start'); }, 50);
+      const wsForEmit: WorkspaceState = {
+        id: wsId, path, name: path.split('\\').pop() || path.split('/').pop() || 'project',
+        type: 'local', fileTree: [], activeTab: 'explore' as WorkspaceTab, selectedFile: null,
+        editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0, stagingCount: 0,
+      };
+      setTimeout(() => {
+        socket?.emit('chat:set-workspace', backendWsPath(wsForEmit));
+        socket?.emit('explore:start');
+      }, 50);
     } else {
-      socket?.emit('chat:set-workspace', path);
+      const existing = workspacesRef.current.find(w => w.id === wsId);
+      socket?.emit('chat:set-workspace', existing ? backendWsPath(existing) : path);
     }
     fetch('/api/providers/status')
       .then(r => r.json())
@@ -340,10 +525,107 @@ export default function App() {
       .catch(() => setScreen('provider-setup'));
   };
 
+  // ── GitHub workspace ─────────────────────────────
+  const handleGithubRepoOpened = (owner: string, repo: string, branch: string) => {
+    initRef.current = true;
+    const path = `${owner}/${repo}`;
+    const displayPath = `${owner}/${repo} @ ${branch}`;
+    let wsId = '';
+    setWorkspaces(prev => {
+      const existing = prev.find(w => w.path === path && w.type === 'github' && w.github?.branch === branch);
+      if (existing) { wsId = existing.id; setActiveWsId(wsId); return prev; }
+      wsId = newWsId();
+      const w: WorkspaceState = {
+        id: wsId, path, name: repo, type: 'github',
+        github: { owner, repo, branch, defaultBranch: branch },
+        fileTree: [], activeTab: 'explore' as WorkspaceTab, selectedFile: null,
+        editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0, stagingCount: 0,
+      };
+      return [...prev, w];
+    });
+    setActiveWsId(wsId);
+    // Fetch tree from GitHub
+    fetchGithubTree(owner, repo, branch, wsId);
+    setTimeout(() => { socket?.emit('chat:set-workspace', displayPath); }, 50);
+    fetch('/api/providers/status')
+      .then(r => r.json())
+      .then(data => setScreen(data.configured ? 'ide' : 'provider-setup'))
+      .catch(() => setScreen('provider-setup'));
+  };
+
+  const fetchGithubTree = async (owner: string, repo: string, branch: string, wsId: string) => {
+    try {
+      const res = await fetch(
+        `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/tree?branch=${encodeURIComponent(branch)}`
+      );
+      const data = await res.json();
+      if (data.tree) {
+        setWorkspaces(prev => prev.map(w => w.id === wsId ? { ...w, fileTree: data.tree } : w));
+      }
+    } catch { /* ignore */ }
+  };
+
+  // ── GitHub Phase 3: branch / pull / history / PR ──
+  const loadBranches = async () => {
+    if (activeWs?.type !== 'github' || !activeWs.github) return;
+    const { owner, repo } = activeWs.github;
+    try {
+      const res = await fetch(`/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches`);
+      const data = await res.json();
+      if (data.branches) setBranches(data.branches);
+    } catch { /* ignore */ }
+  };
+
+  const switchBranch = (branch: string) => {
+    if (activeWs?.type !== 'github' || !activeWs.github) return;
+    const { owner, repo } = activeWs.github;
+    // Update workspace branch + reload tree + clear selection
+    setWorkspaces(prev => prev.map(w => w.id === activeWsId
+      ? { ...w, github: { ...w.github!, branch }, fileTree: [], selectedFile: null, editorContent: null, stagingCount: 0 }
+      : w));
+    fetchGithubTree(owner, repo, branch, activeWsId);
+    socket?.emit('chat:set-workspace', `${owner}/${repo} @ ${branch}`);
+    setShowBranchMenu(false);
+    setBranches([]);
+  };
+
+  const pullRemote = async () => {
+    if (activeWs?.type !== 'github' || !activeWs.github) return;
+    const { owner, repo, branch } = activeWs.github;
+    try {
+      const res = await fetch(`/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ branch }),
+      });
+      const data = await res.json();
+      if (!res.ok) { alert(data.error || 'Pull failed'); return; }
+      // Reload tree + refresh staging count
+      fetchGithubTree(owner, repo, branch, activeWsId);
+      loadStagingCount();
+      alert(data.changed ? 'Pull berhasil — ada perubahan baru.' : 'Sudah up-to-date.');
+    } catch (err: any) {
+      alert(err.message || 'Pull failed');
+    }
+  };
+
+  const loadStagingCount = async () => {
+    if (activeWs?.type !== 'github' || !activeWs.github) return;
+    const { owner, repo, branch } = activeWs.github;
+    try {
+      const res = await fetch(`/api/github/staging/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}`);
+      const data = await res.json();
+      if (data.buffer?.files) {
+        const count = Object.keys(data.buffer.files).length;
+        setWorkspaces(prev => prev.map(w => w.id === activeWsId ? { ...w, stagingCount: count } : w));
+      }
+    } catch { /* ignore */ }
+  };
+
   const handleProviderConfigured = () => setScreen('ide');
 
   // ── Screens ─────────────────────────────────────────
-  if (screen === 'workspace') return <WorkspaceSelect onWorkspaceOpened={handleWorkspaceOpened} />;
+  if (screen === 'workspace') return <WorkspaceSelect onWorkspaceOpened={handleWorkspaceOpened} onGithubRepoOpened={handleGithubRepoOpened} />;
   if (screen === 'provider-setup') return <ProviderSetup onConfigured={handleProviderConfigured} />;
 
   // ── IDE Layout (Tasklet-style: Chat left, Workspace right) ──
@@ -358,16 +640,22 @@ export default function App() {
         <div className="workspace-tabs">
           {workspaces.map(w => (
             <div key={w.id} className={`workspace-tab ${w.id === activeWsId ? 'active' : ''}`}
-              onClick={() => { setActiveWsId(w.id); socket?.emit('chat:set-workspace', w.path); }}
+              onClick={() => { setActiveWsId(w.id); socket?.emit('chat:set-workspace', backendWsPath(w)); }}
               title={w.path}>
-              <span className="workspace-tab-name">📁 {w.name}</span>
+              <span className="workspace-tab-name">{w.type === 'github' ? '🐙' : '📁'} {w.name}</span>
+              {w.type === 'github' && w.github && (
+                <span className="workspace-tab-branch">{w.github.branch}</span>
+              )}
+              {w.stagingCount ? (
+                <span className="workspace-tab-changed" title={`${w.stagingCount} changed file(s)`}>● {w.stagingCount}</span>
+              ) : null}
               {workspaces.length > 1 && (
                 <button className="workspace-tab-close" onClick={(e) => {
                   e.stopPropagation();
                   setWorkspaces(prev => {
                     const filtered = prev.filter(ws => ws.id !== w.id);
                     if (w.id === activeWsId) {
-                      if (filtered.length > 0) { setActiveWsId(filtered[0].id); socket?.emit('chat:set-workspace', filtered[0].path); }
+                      if (filtered.length > 0) { setActiveWsId(filtered[0].id); socket?.emit('chat:set-workspace', backendWsPath(filtered[0])); }
                       else {
                         localStorage.removeItem('elos-workspaces');
                         localStorage.removeItem('elos-active-ws');
@@ -384,6 +672,73 @@ export default function App() {
           <button className="workspace-tab-add" onClick={() => setScreen('workspace')} title="Open workspace">+</button>
         </div>
         <div className="header-right">
+          {/* GitHub actions — show for github-type workspace */}
+          {activeWs?.type === 'github' && activeWs.github && (
+            <>
+              {/* Branch dropdown */}
+              <div className="branch-dropdown">
+                <button
+                  className="btn btn-github-action branch-btn"
+                  onClick={() => { if (branches.length === 0) loadBranches(); setShowBranchMenu(v => !v); }}
+                  title="Switch branch"
+                >
+                  ⎇ {activeWs.github.branch} ▾
+                </button>
+                {showBranchMenu && (
+                  <div className="branch-menu">
+                    {branches.map(b => (
+                      <div
+                        key={b}
+                        className={`branch-menu-item ${b === activeWs.github!.branch ? 'active' : ''}`}
+                        onClick={() => switchBranch(b)}
+                      >
+                        {b === activeWs.github!.branch ? '✓ ' : ''}{b}
+                      </div>
+                    ))}
+                    {branches.length === 0 && <div className="branch-menu-empty">Loading...</div>}
+                  </div>
+                )}
+              </div>
+
+              {/* Pull */}
+              <button
+                className="btn btn-github-action"
+                onClick={pullRemote}
+                title="Pull latest from remote"
+              >
+                ↓ Pull
+              </button>
+
+              {/* History */}
+              <button
+                className="btn btn-github-action"
+                onClick={() => { setShowHistoryModal(true); }}
+                title="Commit history"
+              >
+                🕘 History
+              </button>
+
+              {/* Commit & Push */}
+              <button
+                className="btn btn-github-action"
+                onClick={() => setShowCommitModal(true)}
+                disabled={!activeWs.stagingCount}
+                title={activeWs.stagingCount ? `Commit ${activeWs.stagingCount} changed file(s)` : 'No changes to commit'}
+              >
+                ⬆️ Commit & Push {activeWs.stagingCount ? `(${activeWs.stagingCount})` : ''}
+              </button>
+            </>
+          )}
+          {/* Push to GitHub — show for local (non-github) workspace */}
+          {activeWs?.type === 'local' && (
+            <button
+              className="btn btn-github-action"
+              onClick={() => setShowPushModal(true)}
+              title="Push this local workspace to a new GitHub repo"
+            >
+              ⬆️ Push to GitHub
+            </button>
+          )}
           <span className={`status-dot ${connected ? 'connected' : 'disconnected'}`} />
           <span style={{ fontSize: 12, color: 'rgba(245,240,225,0.65)' }}>
             {connected ? 'Terhubung' : 'Terputus'}
@@ -391,6 +746,72 @@ export default function App() {
           <button className="btn btn-icon" onClick={() => setShowSettings(true)} title="Settings" style={{ color: 'rgba(245,240,225,0.65)', fontSize: 15 }}>⚙</button>
         </div>
       </header>
+
+      {/* Commit modal for GitHub workspace */}
+      {showCommitModal && activeWs?.type === 'github' && activeWs.github && (
+        <CommitModal
+          owner={activeWs.github.owner}
+          repo={activeWs.github.repo}
+          branch={activeWs.github.branch}
+          onClose={() => setShowCommitModal(false)}
+          onCommitted={() => {
+            setShowCommitModal(false);
+            // Refresh tree + reset staging count
+            fetchGithubTree(activeWs.github!.owner, activeWs.github!.repo, activeWs.github!.branch, activeWs.id);
+            setWorkspaces(prev => prev.map(w => w.id === activeWsId ? { ...w, stagingCount: 0 } : w));
+          }}
+        />
+      )}
+
+      {/* Push to GitHub modal for local workspace */}
+      {showPushModal && activeWs?.type === 'local' && (
+        <PushToGitHubModal
+          localPath={activeWs.path}
+          onClose={() => setShowPushModal(false)}
+          onPushed={(owner, repo, branch) => {
+            setShowPushModal(false);
+            // Convert the local workspace into a linked GitHub workspace
+            setWorkspaces(prev => prev.map(w => w.id === activeWsId
+              ? {
+                  ...w,
+                  type: 'github',
+                  github: { owner, repo, branch, defaultBranch: branch },
+                  name: repo,
+                  path: `${owner}/${repo}`,
+                  fileTree: [],
+                  stagingCount: 0,
+                }
+              : w));
+            fetchGithubTree(owner, repo, branch, activeWsId);
+            socket?.emit('chat:set-workspace', `${owner}/${repo} @ ${branch}`);
+          }}
+        />
+      )}
+
+      {/* History modal */}
+      {showHistoryModal && activeWs?.type === 'github' && activeWs.github && (
+        <HistoryModal
+          owner={activeWs.github.owner}
+          repo={activeWs.github.repo}
+          branch={activeWs.github.branch}
+          onClose={() => setShowHistoryModal(false)}
+          onCreatePR={() => { setShowHistoryModal(false); setShowPRModal(true); }}
+        />
+      )}
+
+      {/* Create PR modal */}
+      {showPRModal && activeWs?.type === 'github' && activeWs.github && (
+        <CreatePRModal
+          owner={activeWs.github.owner}
+          repo={activeWs.github.repo}
+          branch={activeWs.github.branch}
+          onClose={() => setShowPRModal(false)}
+          onCreated={(url) => {
+            setShowPRModal(false);
+            window.open(url, '_blank');
+          }}
+        />
+      )}
 
       {showSettings && <ProviderSettings onClose={() => setShowSettings(false)} onChange={() => setProviderVersion(v => v + 1)} />}
 

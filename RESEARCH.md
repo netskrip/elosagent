@@ -45,6 +45,7 @@ Sumber utama sejauh ini: **Tasklet** (infra eksekusi), **ECC** (disiplin context
 | R8 | Pinchtab (`github.com/pinchtab/pinchtab`) | OSS (Go) browser bridge | Browser automation via CDP + stealth; MCP wrapper "12x hemat token" | ✅ Dipelajari (DITOLAK — overlap M5) |
 | R9 | mem0 (`github.com/mem0ai/mem0`) | OSS memory layer (Python, 62k⭐) | Semantic memory: LLM ekstrak fakta, vector store, multi-signal retrieval | ✅ Dipelajari (ambil 1 ide: retrieval scoring) |
 | R10 | awesome-harness-engineering + topik ai-coding-agent/agent-memory | Kurasi + survey ekosistem | Pilar harness: tools, memory, permissions, observability, git-safety, sandbox | ✅ Disurvey (ambil: git checkpoint + permission gate) |
+| R11 | GitHub REST API + Tasklet.ai GitHub flow | Integrasi remote workspace | Edit file GitHub langsung via API, staging buffer, explicit commit | ✅ Riset selesai |
 
 > **Cara menambah:** temukan referensi → tambahkan baris di tabel ini → tulis ringkasan mekanisme di §2 → update §3 (sintesis) & §4 (checklist implementasi) kalau relevan.
 
@@ -344,6 +345,51 @@ disable-model-invocation: true   # opsional → user-only
 
 ---
 
+### R11 — GitHub Integration: Remote Workspace via API
+
+**Peran:** menjawab **"gimana user edit file di GitHub langsung tanpa clone repo"** — seperti Tasklet.ai.
+
+**Masalah yang dipecahkan:** user punya repo di GitHub, ingin langsung edit tanpa `git clone` ke lokal. Cukup connect → pilih repo → edit → commit & push — semua dari browser.
+
+**Mekanisme:**
+
+| Mekanisme | Cara kerja | Kenapa membantu |
+|---|---|---|
+| **PAT Authentication** | User generate Personal Access Token di GitHub Settings → paste di ElosAgent. Disimpan encrypted di `~/.elosagent/github.json` | Self-host localhost = tidak bisa OAuth callback. PAT paling simpel & aman untuk single-user |
+| **Repo Browser** | Panggil GitHub API `GET /user/repos` → tampilkan list repo. User pilih → jadi workspace | User tidak perlu ingat URL/path. Browse & klik |
+| **File Tree via API** | `GET /repos/:owner/:repo/git/trees/:sha?recursive=1` → recursive file tree | Tampil di sidebar persis seperti workspace lokal |
+| **File Read via API** | `GET /repos/:owner/:repo/contents/:path` → decode base64 content | Agent & user bisa baca file GitHub langsung |
+| **Staging Buffer** | Edit disimpan di memory (Map) dulu, BELUM commit. User bisa edit banyak file | Tidak auto-commit setiap edit. User tetap kontrol |
+| **Explicit Commit** | User klik "Commit & Push" → `PUT /repos/:owner/:repo/contents/:path` per file (atau Git Tree API untuk batch) | Perubahan masuk GitHub hanya saat user sengaja commit |
+| **Branch Support** | Default branch auto-detected. User bisa pilih/buat branch baru sebelum commit | Aman — tidak langsung push ke main |
+
+**SDK:** `octokit` (official GitHub SDK for JS/TS, 7k⭐). Sudah TypeScript-native, cocok dengan stack kita.
+
+**Flow lengkap:**
+```
+1. User klik tombol GitHub (di bawah chat input)
+2. Modal muncul → paste PAT → Connect
+3. List repo muncul → pilih repo + branch
+4. File tree dari GitHub tampil di sidebar
+5. User/Agent edit file → masuk staging buffer
+6. User klik "Commit & Push" → tulis commit message → push ke GitHub
+```
+
+**Batasan yang diterima:**
+- **Tidak real-time sync** — ini bukan git client penuh. Kalau ada conflict, user harus resolve manual.
+- **Satu branch per session** — simpel, tidak perlu merge UI.
+- **File size limit** — GitHub API limit 100MB per file, 1MB via Contents API (>1MB harus pakai Blob API).
+
+**Kenapa BUKAN git clone + local:**
+- User mungkin di device tanpa git (tablet, Chromebook, cloud VM).
+- Tidak perlu disk space untuk clone.
+- Langsung edit & push tanpa setup git config.
+- Cocok untuk quick fix / review tanpa full dev environment.
+
+**Inti pelajaran:** GitHub integration = **remote workspace** yang melengkapi local workspace. Bukan pengganti, tapi opsi tambahan. Flow: connect → browse → edit (staging) → commit (explicit). PAT auth paling cocok untuk self-host single-user.
+
+---
+
 ## 3. Sintesis — Bagaimana Semua Terhubung
 
 Tiga sumber, tiga lapisan yang saling melengkapi:
@@ -392,6 +438,13 @@ Status: ✅ sudah diimplementasi | 🔜 direkomendasikan berikutnya | ⬜ nanti
 - [x] **CI-11 Browser testing** — Playwright text-based (M5) ✅
 - [x] **CI-verify Verification loop** — self-correct + circuit breaker 3x (M4) ✅
 - [x] **CI-2 System prompt minimal** — ~sedang (M2) ✅
+
+### GITHUB INTEGRATION (R11 — Phase 1 selesai)
+- [x] **CI-25 GitHub Integration Phase 1** *(R11)* — PAT auth, browse repos, buka repo sebagai workspace, file tree via API, edit → staging persisted, commit via Tree API, agent tools untuk repo GitHub, ETag caching. ✅
+- [x] **CI-26 Push local → repo baru (U16–U20)** — Phase 2. Create repo + upload semua file dalam 1 commit via Tree API, respect `.gitignore` (library `ignore`). ✅
+- [x] **CI-27 Secret scan sebelum push (U38)** — Phase 2.1, wajib sebelum push-local rilis. Deteksi nama file + isi, respect `.gitignore`, temuan default di-exclude, konfirmasi risiko eksplisit. ✅
+- [ ] **CI-28 Branch/pull/conflict resolve UI (U28-E6)** — Phase 3.
+- [ ] **CI-29 OAuth Device Flow (U36)** — Phase 4, auth layer sudah token-agnostic.
 
 ### 🔜 REKOMENDASI BERIKUTNYA (dari R4/R5/R6 — dampak besar)
 - [ ] **CI-14 KV-cache discipline** *(R6-A, dampak TERBESAR, infra ringan)* — system prompt + tool defs = static prefix, JANGAN diubah. Info volatil (git status/cwd) append di TAIL. Urutan tool fixed. **Ini penghematan token/latency paling besar & belum kita lakukan.**
@@ -671,3 +724,4 @@ Dari semua riset, ini fitur yang bikin user **tidak perlu ngulang**:
 - **2026-07-29 v1** — Dokumen dibuat. Ditambahkan R1 (Tasklet), R2 (ECC), R3 (Anthropic context engineering). Sintesis 3-lapisan + checklist implementasi awal.
 - **2026-07-29 v2** — Ditambahkan §7 (Solusi "Context Habis, Ganti Chat Tapi Gak Perlu Ngulang"). Sumber: R2 (ECC memory vault, compaction, instincts, handoff) + R3 (Anthropic multi-agent, compaction, note-taking). Ditambahkan alur lengkap satu sesi tak terbatas + perbandingan teknik + prioritas implementasi.
 - **2026-07-29 v3** — Ditambahkan **R4 code-review-graph** (tree-sitter repo map, 82x hemat token), **R5 mattpocock/skills** (2-tier invocation, progressive disclosure, router), **R6 ai-agent-book** (KV-cache discipline, dual-loop learning system, circuit breaker). Update §4 checklist: tandai yang sudah diimplementasi (M0-M6) + tambah CI-14 s/d CI-24 (rekomendasi berikutnya + learning system). Prioritas #1 berikutnya: **KV-cache discipline (CI-14)** — dampak token/latency terbesar, infra ringan.
+- **2026-07-31 v4** — Ditambahkan **R11 GitHub Integration** (remote workspace via GitHub API). Riset flow edit-staging-commit, PAT auth, Octokit SDK. Update §4 checklist: tambah CI-25 GitHub Integration.

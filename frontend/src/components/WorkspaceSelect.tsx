@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
+import GitHubConnect from './GitHubConnect';
 
 interface Props {
   onWorkspaceOpened: (path: string) => void;
+  onGithubRepoOpened: (owner: string, repo: string, branch: string) => void;
 }
 
 interface DirEntry { name: string; path: string; }
@@ -9,10 +11,13 @@ interface RecentWorkspace { path: string; name: string; openedAt: number; }
 
 const RECENT_PAGE_SIZE = 5;
 
-export default function WorkspaceSelect({ onWorkspaceOpened }: Props) {
+export default function WorkspaceSelect({ onWorkspaceOpened, onGithubRepoOpened }: Props) {
   const [path, setPath] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // GitHub connect modal
+  const [showGithub, setShowGithub] = useState(false);
 
   // Recent workspaces
   const [recent, setRecent] = useState<RecentWorkspace[]>([]);
@@ -125,6 +130,20 @@ export default function WorkspaceSelect({ onWorkspaceOpened }: Props) {
           </button>
         </div>
 
+        {/* ── GitHub ─────────────────────────────── */}
+        <div className="welcome-section github-section">
+          <label className="welcome-label">Or work on GitHub</label>
+          <button
+            className="btn btn-github"
+            onClick={() => setShowGithub(true)}
+          >
+            🐙 Open GitHub Repository
+          </button>
+          <p className="welcome-hint">
+            Connect with a Personal Access Token, browse your repos, edit & commit — without cloning.
+          </p>
+        </div>
+
         {/* ── Recent workspaces ─────────────────────────── */}
         {recent.length > 0 && (
           <div className="welcome-section recent-section">
@@ -174,6 +193,17 @@ export default function WorkspaceSelect({ onWorkspaceOpened }: Props) {
           </div>
         )}
       </div>
+
+      {/* ── GitHub connect modal ─────────────────── */}
+      {showGithub && (
+        <GitHubConnect
+          onRepoOpened={(owner, repo, branch) => {
+            setShowGithub(false);
+            onGithubRepoOpened(owner, repo, branch);
+          }}
+          onClose={() => setShowGithub(false)}
+        />
+      )}
 
       {/* ── Folder browser modal ─────────────────────── */}
       {browsing && (

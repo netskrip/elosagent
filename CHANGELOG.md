@@ -4,6 +4,100 @@
 
 ---
 
+## GitHub Integration (Phase 3) — 2026-07-31: branch management, pull, history, PR, conflict resolve
+
+### Added
+- **Branch selector** — dropdown di header (tombol `⎇ branch ▾`): list semua branch, klik → switch branch (reload tree + staging per branch). (U29, U30)
+- **Create branch** — via CommitModal "Create new branch" (U25, U31): commit ke branch baru, lalu bisa Create PR.
+- **Pull latest** — tombol `↓ Pull` di header: update `baseCommitSha` untuk file yang tidak di-stage, reload tree, indikasi perubahan. (U27)
+- **Commit History** — `HistoryModal.tsx`: list commit (SHA pendek, message, author, avatar, waktu), paginated, klik → buka di github.com. Tombol "Create PR". (U39)
+- **Create Pull Request** — `CreatePRModal.tsx`: dari branch aktif → pilih base branch, title (default commit message), body. (U40)
+- **Conflict resolve UI** — di CommitModal: kalau commit gagal karena conflict, tampilkan per-file opsi **Keep mine** (overwrite remote, refresh baseSha) / **Keep theirs** (discard local edit). (U28, E6)
+- **Endpoint baru** — `GET /commits`, `POST /branches`, `DELETE /branches/:branch`, `POST /pull`, `POST /pulls`, `POST /conflict/keep-mine`, `POST /conflict/keep-theirs`.
+
+### Changed
+- `backend/src/github.ts` — +7 fungsi Phase 3: `getCommitHistory`, `createBranch`, `deleteBranch`, `pullLatest`, `createPullRequest`, `resolveConflictKeepMine`, `resolveConflictKeepTheirs`.
+- `backend/src/index.ts` — +7 REST route Phase 3.
+- `frontend/src/App.tsx` — branch dropdown + tombol Pull/History/PR di header; fungsi `loadBranches`, `switchBranch`, `pullRemote`, `loadStagingCount`.
+- `frontend/src/components/CommitModal.tsx` — conflict resolve UI (keep mine/theirs), disable commit saat conflict belum resolve.
+- `frontend/src/components/HistoryModal.tsx` — **baru**.
+- `frontend/src/components/CreatePRModal.tsx` — **baru**.
+- `frontend/src/styles.css` — +100 baris CSS (branch menu, history list, PR modal, conflict box).
+
+### Tested
+- Semua route Phase 3 merespons "Not connected" dengan benar tanpa auth (kecuali keep-mine yang butuh staged content — sudah diperbaiki untuk cek auth dulu).
+- Full build kedua package tanpa error.
+
+### Known (Phase 4)
+- Device Flow OAuth (U36).
+- Search repos (U9), open by owner/repo manual (U10) — sebagian ada.
+- Large file via Blob API (E4), binary preview (E8), Git LFS detection + banner (E16).
+
+---
+
+## GitHub Integration (Phase 2) — 2026-07-31: push local → repo baru + secret scan
+
+### Added
+- **Secret Scan (U38, E15)** — `backend/src/secrets.ts`: scan lokal (tanpa API call) sebelum push. Deteksi berbasis nama file (`.env`, `credentials.json`, `*.pem`, `*.key`, `id_rsa`, `.npmrc`, `.netrc`, serviceAccount) + berbasis isi (GitHub PAT `ghp_`/`github_pat_`, `sk-`, AWS `AKIA`, Google `AIza`, PEM private key, variabel secret-ish). Respect `.gitignore` via library `ignore`. Hasil dikelompokkan per file.
+- **Push Local → Repo Baru (U16–U20)** — `pushLocalToGitHub()` di `github.ts`: create repo (jika belum ada) → kumpulkan file (respect `.gitignore` + exclude) → create blobs → build tree → initial commit → create branch ref. Progress callback.
+- **PushToGitHubModal.tsx** — modal dari header untuk local workspace: nama repo, deskripsi, public/private, branch, hasil secret scan dengan checkbox exclude per file, warning khusus "repo public + temuan", konfirmasi risiko eksplisit. Setelah push → workspace otomatis jadi GitHub-linked.
+- **Endpoint baru** — `POST /api/github/scan-secrets`, `POST /api/github/push-local`.
+
+### Changed
+- `backend/src/github.ts` — `pushLocalToGitHub` (create repo + upload semua file dalam 1 commit via Tree API).
+- `backend/src/index.ts` — import `scanSecrets`/`groupFindings`/`pushLocalToGitHub`, 2 route baru.
+- `frontend/src/App.tsx` — tombol "⬆️ Push to GitHub" di header untuk local workspace; `onPushed` mengubah workspace jadi GitHub-linked.
+- `frontend/src/styles.css` — +120 baris CSS push modal (secret findings, visibility, warning).
+
+### Tested
+- Secret scan mendeteksi: GitHub PAT, AWS key, secret-var, credentials.json, id_rsa, PEM block. `.env` benar di-exclude karena `.gitignore`.
+- `POST /api/github/push-local` tanpa auth → error jelas "Not connected".
+
+### Known (Phase 3+)
+- Branch selector / pull / conflict resolve UI.
+- Device Flow OAuth (U36).
+- Git LFS detection + banner (E16), large file via Blob API (E4).
+
+---
+
+## GitHub Integration (Phase 1) — 2026-07-31: connect, browse, edit, staging, commit via Tree API
+
+### Added
+- **GitHub Connect** — PAT authentication (classic + fine-grained detection), persist ke `~/.elosagent/github.json`. Status endpoint + rate limit tracking.
+- **Repo Browser** — `GitHubConnect.tsx` modal: list repos (search, pagination), pilih repo → buka sebagai workspace tab. Bisa manual `owner/repo`.
+- **Remote Workspace Type** — workspace bisa `local` atau `github`. GitHub workspace pakai format `owner/repo @ branch` di backend.
+- **File Tree via GitHub API** — recursive tree + fallback lazy-load kalau `truncated: true` (E12). Read file via Contents API (base64 decode, binary detect).
+- **Staging Buffer (persisted)** — `~/.elosagent/staging/{owner}--{repo}--{branch}.json`. Menyimpan `baseSha` + `baseCommitSha` untuk conflict detection. Edit masuk staging, BUKAN auto-commit.
+- **Commit & Push** — `CommitModal.tsx`: list changed files (A/M/D/R), commit message, opsi create new branch. Commit via **Git Tree API** (batch, atomic: blobs → tree → commit → update ref). Conflict detection sebelum commit.
+- **Agent Tools untuk GitHub** — `read_file`, `write_file`, `edit_file`, `glob`, `grep`, `list_dir` bekerja via GitHub API + staging buffer. Memory tools dialihkan ke global vault `~/.elosagent/memory`.
+- **ETag conditional request caching** — 304 tidak menghitung rate limit. Cache di `~/.elosagent/cache/etag.json`.
+- **Header GitHub actions** — tab workspace menampilkan badge branch (`main`) + indikator `● N changed`. Tombol "Commit & Push" untuk GitHub workspace.
+
+### Changed
+- `backend/src/github.ts` — **baru** (1087 baris): auth, HTTP layer, repo ops, staging, commit, conflict detection, tool adapters.
+- `backend/src/index.ts` — +15 REST endpoints `/api/github/*`, +3 staging endpoints, import github module.
+- `backend/src/tools.ts` — `executeTool` routing GitHub workspace → adapters. Guard untuk run_command/checkpoint/learning.
+- `backend/src/agent.ts` — skip checkpoint/onboarding untuk GitHub workspace (no local fs).
+- `frontend/src/App.tsx` — `WorkspaceState.type`, GitHub workspace handler, backend path format, polling staging count, restore dari localStorage (`gh:owner/repo@branch`).
+- `frontend/src/components/GitHubConnect.tsx` — **baru**: connect + repo browser modal.
+- `frontend/src/components/CommitModal.tsx` — **baru**: commit & push modal.
+- `frontend/src/components/WorkspaceSelect.tsx` — tombol "🐙 Open GitHub Repository".
+- `frontend/src/styles.css` — +200 baris CSS GitHub (modal, repo list, badges, commit modal).
+- Dependencies: `octokit` (backend), `ignore` (backend — untuk Phase 2 push-local).
+
+### Fixed
+- ESM `require` di commit route → pakai `writeStaging` yang sudah ada.
+- Type narrowing di `githubToolListDir`.
+
+### Known (Phase 2+)
+- Push local workspace ke repo baru (U16–U20) — `ignore` sudah terinstall, tinggal implement.
+- Secret scan sebelum push (U38) — wajib sebelum push-local rilis.
+- Diff view untuk changed files (U22).
+- Branch selector / pull / conflict resolve UI (Phase 3).
+- Device Flow OAuth (U36, Phase 4).
+
+---
+
 ## System Notification + Error Fix — 2026-07-31: Harness messages separated from chat stream
 
 ### Fixed — CRITICAL

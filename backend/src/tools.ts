@@ -2,6 +2,7 @@ import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync, readdirSync, statSync, readFileSync } from 'fs';
 import { join, relative, dirname } from 'path';
 import { execSync } from 'child_process';
+import { homedir } from 'os';
 import OpenAI from 'openai';
 
 // ── Windows shell: detect Git Bash for Unix command compat ──
@@ -32,6 +33,11 @@ import { buildRepoMap, listCodeFiles, renderOverview, blastRadius, RepoMap } fro
 import { recordEvidence, listEvidence, saveCandidate, listCandidates, listRejected, listInstincts, retireInstinct, consolidateInstincts } from './learning';
 import { startServer, stopServer, listServers, getServerLog } from './servers';
 import { createCheckpoint, listCheckpoints, rollbackTo } from './checkpoint';
+import {
+  isGithubWorkspace, parseGithubWorkspace,
+  githubToolReadFile, githubToolWriteFile, githubToolEditFile,
+  githubToolGlob, githubToolGrep, githubToolListDir,
+} from './github';
 
 // ── Types ──────────────────────────────────────────
 export interface ToolDefinition {
@@ -604,6 +610,63 @@ export async function executeTool(
   const { id, name, input } = call;
 
   try {
+    // GitHub workspace mode: path is "owner/repo @ branch" → route file tools
+    // to the GitHub API + staging buffer instead of the local filesystem.
+    const gh = isGithubWorkspace(workspacePath) ? parseGithubWorkspace(workspacePath) : null;
+    if (gh) {
+      switch (name) {
+        case 'read_file':    return await githubToolReadFile(gh, id, input);
+        case 'write_file':   return await githubToolWriteFile(gh, id, input);
+        case 'edit_file':    return await githubToolEditFile(gh, id, input);
+        case 'glob':         return await githubToolGlob(gh, id, input);
+        case 'grep':         return await githubToolGrep(gh, id, input);
+        case 'list_dir':     return await githubToolListDir(gh, id, input);
+        // Memory tools: route to a GLOBAL vault (~/.elosagent/memory) since
+        // the GitHub workspace has no local .webide folder.
+        case 'save_memory': {
+          const globalWs = globalMemoryVaultPath();
+          return execSaveMemory(globalWs, id, input);
+        }
+        case 'search_memory': {
+          const globalWs = globalMemoryVaultPath();
+          return execSearchMemory(globalWs, id, input);
+        }
+        case 'read_memory': {
+          const globalWs = globalMemoryVaultPath();
+          return execReadMemory(globalWs, id, input);
+        }
+        case 'update_context': {
+          return { tool_use_id: id, content: 'update_context writes to .webide/CONTEXT.md which does not exist in a GitHub workspace. Use save_memory instead.', is_error: true };
+        }
+        // File ops that don't make sense remotely → clear error
+        case 'run_command':
+          return { tool_use_id: id, content: 'run_command is not available in a GitHub workspace (no local shell). Use read_file / write_file / edit_file to work with repo files, then commit via the UI.', is_error: true };
+        case 'checkpoint':
+          return { tool_use_id: id, content: 'Checkpoints are not available in a GitHub workspace (no local filesystem).', is_error: true };
+        case 'rollback':
+          return { tool_use_id: id, content: 'Rollback is not available in a GitHub workspace (no local filesystem).', is_error: true };
+        case 'list_checkpoints':
+          return { tool_use_id: id, content: 'Checkpoints are not available in a GitHub workspace (no local filesystem).', is_error: true };
+        case 'start_server':
+        case 'check_server':
+        case 'stop_server':
+          return { tool_use_id: id, content: 'Dev servers are not available in a GitHub workspace (no local shell).', is_error: true };
+      }
+      // Other tools (learning, browser, skills) continue with local
+      // behavior — but learning/repomap write under the workspace path which
+      // is invalid remotely; guard them below.
+      switch (name) {
+        case 'repo_map':
+        case 'blast_radius':
+        case 'record_correction':
+        case 'analyze_learning':
+        case 'propose_instinct':
+        case 'retire_instinct':
+        case 'consolidate_instincts':
+          return { tool_use_id: id, content: `Tool "${name}" requires a local filesystem (repo map / learning). Not available in a GitHub workspace.`, is_error: true };
+      }
+    }
+
     switch (name) {
       case 'read_file':    return execReadFile(workspacePath, id, input);
       case 'write_file':   return execWriteFile(workspacePath, id, input);
@@ -1204,6 +1267,12 @@ async function execListDir(ws: string, id: string, input: Record<string, unknown
 
 // ── Memory Vault directory ─────────────────────────
 const MEMORY_DIR = '.webide/memory';
+
+// For GitHub workspaces (no local filesystem), memory lives in a global vault
+// under the user's home so it doesn't get lost and doesn't corrupt paths.
+function globalMemoryVaultPath(): string {
+  return join(homedir(), '.elosagent', 'memory');
+}
 
 function memoryVaultPath(ws: string): string {
   return join(ws, MEMORY_DIR);

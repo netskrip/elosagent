@@ -29,11 +29,11 @@ interface ChatSession {
   allToolCalls: ToolCallDisplay[]; // accumulated across all messages in this session
 }
 
-const SYSTEM_NOTIFICATION_TYPES = ['harness', 'context', 'memory', 'system', 'tool', 'browser', 'checkpoint'] as const;
+const SYSTEM_NOTIFICATION_TYPES = ['harness', 'context', 'memory', 'system', 'tool', 'browser', 'checkpoint', 'error'] as const;
 type SystemNotificationType = typeof SYSTEM_NOTIFICATION_TYPES[number];
 
-const NOTIFICATION_MAX_TOTAL_LENGTH = 200;
-const NOTIFICATION_MAX_TAIL_LENGTH = 100;
+const NOTIFICATION_MAX_TOTAL_LENGTH = 500;
+const NOTIFICATION_MAX_TAIL_LENGTH = 400;
 
 interface NotificationInfo {
   type: SystemNotificationType;
@@ -42,7 +42,7 @@ interface NotificationInfo {
 
 function detectSystemNotification(text: string | null): NotificationInfo | null {
   if (!text) return null;
-  const match = text.match(/^\s*\[(Harness|Context|Memory|System|Tool|Browser|Checkpoint)\]/i);
+  const match = text.match(/^\s*\[(Harness|Context|Memory|System|Tool|Browser|Checkpoint|Error)\]/i);
   if (!match) return null;
   const type = match[1].toLowerCase() as SystemNotificationType;
   if (!SYSTEM_NOTIFICATION_TYPES.includes(type)) return null;
@@ -67,7 +67,7 @@ function splitMessageSegments(text: string): MessageSegment[] {
     }
   };
   for (const line of lines) {
-    const match = line.match(/^\s*\[(Harness|Context|Memory|System|Tool|Browser|Checkpoint)\]\s*/i);
+    const match = line.match(/^\s*\[(Harness|Context|Memory|System|Tool|Browser|Checkpoint|Error)\]\s*/i);
     if (match) {
       flushChat();
       const type = match[1].toLowerCase() as SystemNotificationType;
@@ -91,6 +91,7 @@ function systemNotificationIcon(type: SystemNotificationType): string {
     case 'tool': return '🔧';
     case 'browser': return '🌐';
     case 'checkpoint': return '📍';
+    case 'error': return '❌';
     default: return 'ℹ️';
   }
 }
@@ -290,14 +291,20 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
     };
 
     const onError = (msg: string) => {
+      // Close any in-flight assistant message
       updateMessages((prev) => {
         const last = prev[prev.length - 1];
-        // If there's an in-flight assistant message, mark it as errored (don't add duplicate)
         if (last?.role === 'assistant' && !last.done) {
-          return [...prev.slice(0, -1), { ...last, done: true, error: msg }];
+          return [...prev.slice(0, -1), { ...last, done: true, stopped: true }];
         }
-        return [...prev, { role: 'assistant', text: null, toolCalls: [], done: true, error: msg, timestamp: Date.now() }];
+        return prev;
       });
+      // Render error as system notification (same style as harness)
+      updateMessages((prev) => [...prev, {
+        role: 'assistant' as const,
+        text: `[Error] ${msg}`,
+        toolCalls: [], done: true, timestamp: Date.now(),
+      }]);
       setWaiting(false);
     };
 

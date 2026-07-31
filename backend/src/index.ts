@@ -16,6 +16,16 @@ import { stopAllServers, hookProcessCleanup } from './servers';
 import { isExistingProject, buildStarterBrief, hasContext } from './onboard';
 import { exploreWorkspace } from './explore';
 import { loadSession, saveSession, getSession } from './session';
+import {
+  loadGitHubState, connectGitHub, disconnectGitHub, getAuth, isConnected,
+  listRepos, getRepoTree, getFolderContents, readRepoFile, getDefaultBranch,
+  listBranches, getBranchHead, stageWrite, stageDelete, discardStaged,
+  readStaging, deleteStaging, writeStaging, commitChanges, checkConflicts, getRateLimit,
+  invalidateRepoCache, pushLocalToGitHub,
+  getCommitHistory, createBranch, deleteBranch, pullLatest, createPullRequest,
+  resolveConflictKeepMine, resolveConflictKeepTheirs,
+} from './github';
+import { scanSecrets, groupFindings } from './secrets';
 
 const app = express();
 app.use(cors());
@@ -35,8 +45,16 @@ function getSocketWorkspace(socketId: string): string | null {
 }
 
 // ── Chat persistence helpers ───────────────────────
+// GitHub workspaces have NO local path ("owner/repo @ branch") — chat/tools
+// persistence is skipped for them (conversation is kept in memory for the
+// session, staging lives in ~/.elosagent/staging).
+function isGithubWsPath(ws: string | null): boolean {
+  if (!ws) return false;
+  return /^[^/@\s]+\/[^/@\s]+\s*@\s*/.test(ws.trim());
+}
+
 function chatFilePathFor(ws: string | null): string {
-  if (!ws) return '';
+  if (!ws || isGithubWsPath(ws)) return '';
   return join(ws, '.webide', 'chat', 'conversation.json');
 }
 
@@ -51,7 +69,7 @@ function saveConversation(conv: any[], ws?: string | null): void {
 
 // ── Tools persistence ──────────────────────────────
 function toolsFilePathFor(ws: string | null): string {
-  if (!ws) return '';
+  if (!ws || isGithubWsPath(ws)) return '';
   return join(ws, '.webide', 'chat', 'tools.json');
 }
 
@@ -87,6 +105,7 @@ function loadConversationFor(ws: string | null): any[] {
 loadPersisted();
 loadRecent();
 loadSession();
+loadGitHubState();
 hookProcessCleanup();
 
 // ── Auto-configure provider from env (if none persisted) ──
@@ -383,6 +402,310 @@ app.delete('/api/memory/delete', (req, res) => {
     res.json({ ok: true });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// ── GitHub API ─────────────────────────────────────
+app.post('/api/github/connect', async (req, res) => {
+  const { token } = req.body || {};
+  if (!token) return res.status(400).json({ error: 'token required' });
+  try {
+    const auth = await connectGitHub(token);
+    res.json({ ok: true, auth });
+  } catch (err: any) {
+    res.status(401).json({ error: err.message });
+  }
+});
+
+app.delete('/api/github/disconnect', (_req, res) => {
+  disconnectGitHub();
+  res.json({ ok: true });
+});
+
+app.get('/api/github/status', (_req, res) => {
+  res.json({ connected: isConnected(), auth: getAuth(), rateLimit: getRateLimit() });
+});
+
+app.get('/api/github/rate-limit', (_req, res) => {
+  res.json(getRateLimit());
+});
+
+app.get('/api/github/repos', async (req, res) => {
+  try {
+    const search = (req.query.q as string) || '';
+    const page = Number(req.query.page) || 1;
+    const result = await listRepos(search, page);
+    res.json(result);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/github/repos/:owner/:repo/tree', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const branch = (req.query.branch as string) || (await getDefaultBranch(owner, repo));
+    const result = await getRepoTree(owner, repo, branch);
+    res.json({ ...result, branch });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/github/repos/:owner/:repo/contents', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const branch = (req.query.branch as string) || (await getDefaultBranch(owner, repo));
+    const path = (req.query.path as string) || '';
+    const items = await getFolderContents(owner, repo, branch, path);
+    res.json({ items, branch });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/github/repos/:owner/:repo/file', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const branch = (req.query.branch as string) || (await getDefaultBranch(owner, repo));
+    const path = req.query.path as string;
+    if (!path) return res.status(400).json({ error: 'path query param required' });
+    const result = await readRepoFile(owner, repo, branch, path);
+    res.json({ ...result, path, branch });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.get('/api/github/repos/:owner/:repo/branches', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const branches = await listBranches(owner, repo);
+    res.json({ branches });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── GitHub staging ─────────────────────────────────
+// Staging is scoped by owner/repo/branch — not by workspacePath,
+// because a GitHub workspace has no local path.
+app.get('/api/github/staging/:owner/:repo/:branch', (req, res) => {
+  try {
+    const { owner, repo, branch } = req.params;
+    const buffer = readStaging(owner, repo, branch);
+    res.json({ buffer });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/github/staging/:owner/:repo/:branch', (req, res) => {
+  try {
+    const { owner, repo, branch } = req.params;
+    const { path, content, writtenBy, baseSha, baseCommitSha } = req.body || {};
+    if (!path || content === undefined) return res.status(400).json({ error: 'path and content required' });
+    const buffer = stageWrite(owner, repo, branch, path, content, writtenBy || 'editor', baseSha || null, baseCommitSha || '');
+    res.json({ buffer });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/github/staging/:owner/:repo/:branch', (req, res) => {
+  try {
+    const { owner, repo, branch } = req.params;
+    const path = (req.query.path as string) || '';
+    discardStaged(owner, repo, branch, path || undefined);
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── GitHub commit (Tree API, batch) ───────────────
+app.post('/api/github/repos/:owner/:repo/commit', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const { branch, message, entries, createBranch, baseCommitSha } = req.body || {};
+    if (!branch || !message) return res.status(400).json({ error: 'branch and message required' });
+    if (!Array.isArray(entries) || entries.length === 0) return res.status(400).json({ error: 'entries array required' });
+
+    // Conflict check (U28/E6)
+    const check = await checkConflicts(owner, repo, branch, entries.map((e: any) => ({
+      path: e.path,
+      baseSha: e.baseSha ?? null,
+      kind: e.kind,
+    })));
+    if (!check.safe) {
+      return res.status(409).json({
+        error: 'conflict',
+        conflicts: check.conflicts,
+        message: 'Some files changed on the remote. Resolve conflicts first.',
+      });
+    }
+
+    const result = await commitChanges(owner, repo, branch, message, entries, {
+      createBranch: !!createBranch,
+      baseCommitSha,
+    });
+
+    // Clear staging for committed files
+    const remaining = readStaging(owner, repo, branch);
+    if (remaining) {
+      for (const e of entries) delete remaining.files[e.path];
+      // Remove empty buffer
+      if (Object.keys(remaining.files).length === 0) {
+        deleteStaging(owner, repo, branch);
+      } else {
+        // bump baseCommitSha after commit
+        remaining.baseCommitSha = result.sha;
+        writeStaging(remaining);
+      }
+    }
+
+    // Invalidate repo cache — tree/refs changed
+    invalidateRepoCache(owner, repo);
+
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    const isConflict = /conflict/i.test(err.message || '');
+    res.status(isConflict ? 409 : 400).json({ error: err.message });
+  }
+});
+
+app.post('/api/github/repos/:owner/:repo/compare', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const { branch, files } = req.body || {};
+    if (!branch || !Array.isArray(files)) return res.status(400).json({ error: 'branch and files array required' });
+    const check = await checkConflicts(owner, repo, branch, files);
+    res.json(check);
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── GitHub Phase 3: branches / history / PR / pull ─
+app.get('/api/github/repos/:owner/:repo/commits', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const branch = (req.query.branch as string) || (await getDefaultBranch(owner, repo));
+    const page = Number(req.query.page) || 1;
+    const result = await getCommitHistory(owner, repo, branch, page);
+    res.json({ ...result, branch });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/github/repos/:owner/:repo/branches', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const { from, name } = req.body || {};
+    if (!name) return res.status(400).json({ error: 'name required' });
+    const fromBranch = from || (await getDefaultBranch(owner, repo));
+    await createBranch(owner, repo, fromBranch, name);
+    res.json({ ok: true, branches: await listBranches(owner, repo) });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.delete('/api/github/repos/:owner/:repo/branches/:branch', async (req, res) => {
+  try {
+    const { owner, repo, branch } = req.params;
+    await deleteBranch(owner, repo, branch);
+    res.json({ ok: true, branches: await listBranches(owner, repo) });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/github/repos/:owner/:repo/pull', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const { branch } = req.body || {};
+    const targetBranch = branch || (await getDefaultBranch(owner, repo));
+    const result = await pullLatest(owner, repo, targetBranch);
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/github/repos/:owner/:repo/pulls', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const { head, base, title, body } = req.body || {};
+    if (!head || !base || !title) return res.status(400).json({ error: 'head, base, title required' });
+    const result = await createPullRequest(owner, repo, head, base, title, body);
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Conflict resolution (U28/E6): keep mine / keep theirs
+app.post('/api/github/repos/:owner/:repo/conflict/keep-mine', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const { branch, path } = req.body || {};
+    if (!branch || !path) return res.status(400).json({ error: 'branch and path required' });
+    await resolveConflictKeepMine(owner, repo, branch, path);
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/github/repos/:owner/:repo/conflict/keep-theirs', async (req, res) => {
+  try {
+    const { owner, repo } = req.params;
+    const { branch, path } = req.body || {};
+    if (!branch || !path) return res.status(400).json({ error: 'branch and path required' });
+    await resolveConflictKeepTheirs(owner, repo, branch, path);
+    res.json({ ok: true });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── GitHub: secret scan + push local (Phase 2) ─────
+app.post('/api/github/scan-secrets', (req, res) => {
+  const { path } = req.body || {};
+  if (!path) return res.status(400).json({ error: 'path required' });
+  try {
+    const findings = scanSecrets(path);
+    const groups = groupFindings(findings);
+    res.json({ findings, groups, count: findings.length });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/github/push-local', async (req, res) => {
+  const { path, repoName, description, private: isPrivate, branch, excludePaths, includeGitignore } = req.body || {};
+  if (!path) return res.status(400).json({ error: 'path required' });
+  if (!repoName) return res.status(400).json({ error: 'repoName required' });
+  try {
+    const result = await pushLocalToGitHub(path, {
+      repoName,
+      description: description || '',
+      private: !!isPrivate,
+      branch: branch || 'main',
+      excludePaths: Array.isArray(excludePaths) ? excludePaths : [],
+      includeGitignore: includeGitignore !== false,
+    }, (done, total, file) => {
+      // Progress via JSON can't stream easily; log it. UI polls or waits.
+      if (done % 10 === 0 || done === total) {
+        console.log(`[github] push-local ${done}/${total} (${file})`);
+      }
+    });
+    invalidateRepoCache(result.owner, result.repo);
+    res.json({ ok: true, result });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
   }
 });
 

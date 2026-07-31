@@ -456,9 +456,12 @@ export async function runAgent(
     globalToolCallCount = 0;
   }
 
+  // GitHub workspaces have no local filesystem — skip local-only safety nets.
+  const isRemote = workspacePath !== null && /^[^/@\s]+\/[^/@\s]+\s*@\s*/.test(workspacePath.trim());
+
   // Safety net (M16): auto-checkpoint the workspace before acting on this turn,
   // so a bad change is always recoverable (agent or user can rollback).
-  if (workspacePath) {
+  if (workspacePath && !isRemote) {
     try {
       const cp = createCheckpoint(workspacePath, `auto: ${userMessage.slice(0, 60).replace(/\n/g, ' ')}`);
       if (cp.ok) events.onSystemNotification?.('harness', `Checkpoint ${cp.hash} saved (rollback available).`);
@@ -467,8 +470,8 @@ export async function runAgent(
 
   // Onboarding (M17) fires once per project on the first message. Capture the
   // intent now, then mark done so it never re-fires in future sessions.
-  const wantOnboard = isFirstMessage && !!workspacePath && needsOnboarding(workspacePath);
-  if (wantOnboard && workspacePath) markOnboarded(workspacePath);
+  const wantOnboard = isFirstMessage && !!workspacePath && !isRemote && needsOnboarding(workspacePath);
+  if (wantOnboard && workspacePath && !isRemote) markOnboarded(workspacePath);
 
   // Add user message
   conversation.push({ role: 'user', content: userMessage });
