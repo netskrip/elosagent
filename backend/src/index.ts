@@ -28,6 +28,10 @@ import {
 } from './github';
 import { scanSecrets, groupFindings, suggestGitignore } from './secrets';
 import {
+  parseAllowedOrigins, isOriginAllowed, evaluateBootstrapRequest,
+  isTruthyEnv, tokensMatch, createBootstrapRejectionLogger,
+} from './security';
+import {
   deviceFlowStart, deviceFlowPoll, deviceFlowAvailable,
   detectLfsPatterns, matchesLfs,
 } from './github';
@@ -40,45 +44,19 @@ app.use(express.json({ limit: '10mb' }));
 // otherwise connect to ws://localhost:7676 / call the REST API cross-origin
 // (socket.io CORS '*' + no auth) → full RCE from a drive-by page (STRESS_REPORT
 // #1, #6, #7). Mitigation:
-//   • REST + socket.io only accept requests from the known frontend origin(s).
-//   • A per-session token (generated at boot, shown in the UI) must be
+//   • REST + socket.io only accept requests from the EXACT frontend origin(s).
+//   • A per-session token (generated at boot, handed out by bootstrap) must be
 //     presented by the frontend on socket connect and as a REST header.
-const FRONTEND_ORIGINS: string[] = [
-  'http://localhost:3105',
-  'http://127.0.0.1:3105',
-  'http://localhost:5173', // vite fallback if someone runs it on default port
-  'http://127.0.0.1:5173',
-];
-// Optional: allow a custom frontend origin via env (e.g. LAN access).
-const envOrigin = process.env.ELOS_FRONTEND_ORIGIN;
-if (envOrigin) FRONTEND_ORIGINS.push(envOrigin);
+// All the rules live in ./security so they can be unit-tested without a server.
+const ALLOWED_ORIGINS = parseAllowedOrigins(process.env, message => console.warn(message));
 
 // Session token: random at boot. Frontend fetches /api/health/bootstrap to get
 // it, then sends it on every socket connect + REST request. Simpler & more
 // robust than a static env secret for a local single-user app.
 const SESSION_TOKEN = randomUUID().replace(/-/g, '').slice(0, 32);
 
-// Any loopback origin is accepted, on ANY port. Rationale: Vite silently falls
-// back to the next free port (3105 → 3106 → …) when the preferred one is busy,
-// which used to break the socket handshake with a bare "Disconnected" badge and
-// no explanation. A remote drive-by page cannot forge an Origin of localhost,
-// so the cross-site RCE this guard exists to stop is still blocked — and the
-// per-session token remains the real gate.
-const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-
 function originAllowed(origin: string | undefined): boolean {
-  // No Origin header. This is the common case in dev: the browser talks to
-  // /socket.io on the Vite dev server (same-origin), and browsers do not attach
-  // an Origin header to same-origin requests — socket.io's first transport is
-  // polling, i.e. a plain XHR. Rejecting this rejected EVERY handshake and left
-  // the UI permanently "Disconnected" while REST kept working.
-  //
-  // Safe to allow: a cross-origin request from a drive-by page always carries
-  // an Origin header (and is rejected below), and the per-session token is
-  // still required for both REST and the socket handshake.
-  if (!origin) return true;
-  if (FRONTEND_ORIGINS.includes(origin)) return true;
-  return LOOPBACK_ORIGIN.test(origin);
+  return isOriginAllowed(origin, ALLOWED_ORIGINS);
 }
 
 app.use(cors({
@@ -94,7 +72,7 @@ app.use(cors({
 app.use('/api', (req, res, next) => {
   if (req.path === '/health/bootstrap') return next();
   const token = req.headers['x-elos-token'] || req.headers['x-session-token'];
-  if (token !== SESSION_TOKEN) {
+  if (!tokensMatch(token, SESSION_TOKEN)) {
     return res.status(401).json({ error: 'Unauthorized — missing/invalid session token' });
   }
   next();
@@ -117,7 +95,7 @@ io.use((socket, next) => {
     return next(new Error('Origin not allowed'));
   }
   const token = (socket.handshake.auth as any)?.token;
-  if (token !== SESSION_TOKEN) {
+  if (!tokensMatch(token, SESSION_TOKEN)) {
     return next(new Error('Invalid session token'));
   }
   next();
@@ -661,8 +639,29 @@ app.post('/api/github/device/poll', async (req, res) => {
 });
 
 // ── Security: bootstrap (public) — hands the frontend its session token ──
-app.get('/api/health/bootstrap', (_req, res) => {
-  res.json({ token: SESSION_TOKEN, origins: FRONTEND_ORIGINS });
+// Unauthenticated by necessity, so it is gated on peer address + fetch metadata
+// + origin instead (see security.ts). Rejections are deliberately opaque to the
+// caller: the reason goes to the server log only.
+const logBootstrapRejection = createBootstrapRejectionLogger(message => console.warn(message));
+
+app.get('/api/health/bootstrap', (req, res) => {
+  const origin = req.headers.origin;
+  const decision = evaluateBootstrapRequest({
+    remoteAddress: req.socket.remoteAddress ?? undefined,
+    origin,
+    secFetchSite: req.headers['sec-fetch-site'] as string | undefined,
+    allowedOrigins: ALLOWED_ORIGINS,
+    trustRemote: isTruthyEnv(process.env.ELOS_TRUST_REMOTE_BOOTSTRAP),
+  });
+  if (!decision.allowed) {
+    logBootstrapRejection(decision.reason, origin);
+    return res.status(403).json({ error: 'Bootstrap not permitted' });
+  }
+  // The token must never be cached, by the browser or by anything in between.
+  res.set('Cache-Control', 'no-store');
+  res.set('Pragma', 'no-cache');
+  res.set('Vary', 'Origin, Sec-Fetch-Site');
+  res.json({ token: SESSION_TOKEN });
 });
 
 app.get('/api/github/status', (_req, res) => {

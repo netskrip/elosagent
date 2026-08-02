@@ -3895,6 +3895,13 @@ h1, h2, h3, h4 { font-size: inherit; font-weight: inherit; }
   font-size: 12px; color: #ffb86c;
 }
 .conn-banner-actions { display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
+/* Overlay variant: the bootstrap notice must be visible on the welcome and
+   provider screens too, which own the full viewport height. */
+.conn-banner-fixed {
+  position: fixed; top: 0; left: 0; right: 0; z-index: 200;
+  border-bottom: 1px solid #6b4423;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.35);
+}
 @media (max-width: 720px) {
   .conn-banner { flex-wrap: wrap; }
   .conn-banner-actions { width: 100%; justify-content: flex-end; }

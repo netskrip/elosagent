@@ -14,7 +14,7 @@ Kalau kamu agent/AI yang baru masuk ke repo ini, urutannya:
 2. Pastikan baseline hijau dulu:
    ```sh
    npm install --ignore-scripts
-   npm test          # harus 5/5 lulus
+   npm test          # harus 22/22 lulus
    npm run build     # harus sukses
    ```
    Kalau salah satu gagal — **perbaiki itu dulu**, jangan tambah fitur.
@@ -52,7 +52,7 @@ Produknya bukan model AI-nya, tapi **harness** di sekelilingnya: streaming chat,
 ```sh
 npm install          # termasuk postinstall Playwright Chromium
 npm run dev          # frontend :3105, backend :7676
-npm test             # Node test runner via tsx — 5 tes fokus
+npm test             # Node test runner via tsx — 22 tes fokus
 npm run build
 ```
 
@@ -79,16 +79,17 @@ elosagent/
 ├── MULAI.md              ← (INI FILE) baca dulu tiap sesi baru — satu-satunya yang wajib
 ├── CHANGELOG.md          ← log perubahan per milestone
 ├── PRD.md                ← spesifikasi produk (opsional, kalau butuh detail scope)
-├── RESEARCH.md           ← knowledge base riset (append-only)
 ├── DECISIONS.md          ← log keputusan arsitektur
 ├── STRESSTEST.md         ← uji ketahanan harness (S1–S15)
-├── GITHUB_PLAN.md        ← rencana integrasi GitHub
+├── .github/workflows/ci.yml  ← CI: npm ci → npm test → npm run build (Node 20.x/22.x)
 ├── start.bat / install.bat
 ├── package.json          ← root npm workspaces
+├── package-lock.json     ← WAJIB di-commit — CI pakai `npm ci`
 ├── tsconfig.base.json
 │
 ├── backend/src/
 │   ├── index.ts      ← Express + socket.io + REST + WebSocket agent + memory API + GitHub API
+│   ├── security.ts   ← allow-list origin, deteksi loopback, gate bootstrap, banding token (murni, teruji)
 │   ├── agent.ts      ← agent loop (LLM → tool → loop → stream) + verification + memory + compaction + abort
 │   ├── tools.ts      ← 20 tools: file ops, shell, memory vault, browser, GitHub adapters
 │   ├── github.ts     ← auth PAT + Device Flow, ETag cache, repo ops, staging, commit Tree API, LFS attributes
@@ -96,20 +97,29 @@ elosagent/
 │   ├── provider.ts   ← multi-provider (CRUD, activate, key masking)
 │   ├── browser.ts    ← Playwright manager (console/network buffer, text-based)
 │   ├── explore.ts    ← background codebase scan (zero LLM token)
+│   ├── repomap.ts    ← peta struktur repo untuk konteks agent
+│   ├── checkpoint.ts ← checkpoint & rollback perubahan file
+│   ├── learning.ts   ← instincts + pola koreksi user (P6)
+│   ├── skills.ts     ← skill/workflow yang di-lazy-load (P2)
+│   ├── subagent.ts   ← eksekusi sub-task terisolasi
+│   ├── onboard.ts    ← alur perkenalan project baru
+│   ├── recent.ts     ← daftar workspace terakhir
+│   ├── servers.ts    ← dev-server / proses jangka panjang
 │   └── session.ts    ← persist workspace tabs
 │
 └── frontend/src/
     ├── main.tsx, App.tsx    ← root: 3-screen flow (workspace → provider → ide), state semua tab
-    ├── api.ts               ← bootstrap auth REST (lihat §5)
+    ├── api.ts               ← bootstrap auth REST + status bootstrap (lihat §5)
+    ├── i18n.ts              ← kamus `en` + `id`. Setiap string baru WAJIB ditambah di KEDUANYA
     ├── styles.css           ← tema navy/krem/coral/gold
     └── components/          ← 19 komponen: WorkspaceSelect, GitHubConnect, CommitModal,
                                 PushToGitHubModal, HistoryModal, CreatePRModal, ProviderSetup,
                                 ProviderSettings, EditorPanel, FileTree, ChatPanel, TerminalPanel,
                                 MemoryPanel, PreviewPanel, LearningPanel, ToolsPanel,
-                                DiffEditorPanel, ExplorePanel
+                                DiffEditorPanel, ExplorePanel, LanguageSwitcher
 ```
 
-**Catatan:** `backend/src/index.ts`, `agent.ts`, dan `frontend/src/App.tsx` sudah besar. Kalau menyentuhnya, pertimbangkan pecah modul.
+**Catatan:** `backend/src/index.ts`, `agent.ts`, dan `frontend/src/App.tsx` sudah besar. Kalau menyentuhnya, pertimbangkan pecah modul — `security.ts` adalah contoh pola yang diinginkan (logika murni, teruji, dipisah dari transport).
 
 ---
 
@@ -117,9 +127,9 @@ elosagent/
 
 **Fase:** Stabilization. Semua fitur inti + GitHub Phase 1–4 backend selesai. Build & test hijau.
 
-**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening.
+**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI.
 
-**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (5/5), `npm run build` ✅. **Belum** ada CI, belum ada E2E berkredensial, belum ada suite integrasi/browser.
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (22/22: 5 lama + 17 security), `npm run build` ✅. CI GitHub Actions sudah ada (`.github/workflows/ci.yml`, Node 20.x/22.x). **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
 
 **Highlight fitur:**
 - **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
@@ -134,11 +144,26 @@ elosagent/
 
 ## 5. Model Autentikasi (WAJIB PAHAM SEBELUM EDIT)
 
-Saat backend start, dibuat **session token acak per-proses**. Frontend memanggil `GET /api/health/bootstrap` (tanpa auth), menyimpan token di memori, lalu menambahkan header `x-elos-token` **hanya** untuk request same-origin ke `/api/*`, dan mengirim token itu di Socket.IO auth. REST dan socket juga mengecek origin.
+Saat backend start, dibuat **session token acak per-proses**. Frontend memanggil `GET /api/health/bootstrap` (tanpa token), menyimpan token di memori, lalu menambahkan header `x-elos-token` **hanya** untuk request same-origin ke `/api/*`, dan mengirim token itu di Socket.IO auth. Semua aturan origin/bootstrap ada di `backend/src/security.ts` — fungsi murni, tanpa Express/Socket.IO, supaya bisa di-unit-test (`backend/test/security.test.ts`).
 
-Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-origin, atau non-API. UI tetap render walau bootstrap gagal menghubungi backend.
+**Allow-list origin (persis, tidak ada lagi "loopback port apa pun"):** diturunkan dari satu konstanta `FRONTEND_PORT = 3105` → `http://localhost:3105`, `http://127.0.0.1:3105`, `http://[::1]:3105`. `:5173` sudah **tidak** dipercaya. Allow-list yang sama dipakai CORS, gate REST, dan handshake socket.
 
-> ⚠️ Ini **hanya penjaga app lokal, bukan security boundary**. Bootstrap menyerahkan token ke pemanggil mana pun yang diterima, dan kebijakan origin menerima loopback di port mana pun. Memperketat ini = tugas prioritas #1.
+- `ELOS_FRONTEND_ORIGIN` — origin tambahan, boleh **dipisah koma**. Tiap entri di-trim, slash di ujung dibuang, dan divalidasi (scheme + host + port opsional, tanpa path). Entri rusak diabaikan + warning.
+- Origin **kosong** (tidak ada header `Origin`) tetap diterima. Ini bukan lubang: browser tidak mengirim `Origin` untuk XHR same-origin lewat proxy Vite dan untuk transport polling socket.io. Menolaknya bikin semua handshake mati. Request cross-origin dari browser **selalu** membawa `Origin` dan ditolak, dan token tetap wajib untuk semua kecuali bootstrap.
+- `frontend/vite.config.ts` memakai `strictPort: true` (server + preview). Vite sekarang **gagal keras** kalau 3105 dipakai, bukan diam-diam pindah ke port yang tidak dipercaya backend.
+
+**Gate `/api/health/bootstrap`** (tetap tanpa token — inilah yang membagikan token), harus lolos **semua** lapis, berurutan:
+1. **Peer loopback** — `req.socket.remoteAddress` harus `127.0.0.0/8`, `::1`, atau `::ffff:127.0.0.1` (bracket & zone suffix ditangani). Dilewati kalau `ELOS_TRUST_REMOTE_BOOTSTRAP` truthy (skenario LAN + `ELOS_FRONTEND_ORIGIN`).
+2. **`Sec-Fetch-Site`** — kalau ada, harus `same-origin` atau `none`. `same-site` & `cross-site` ditolak. Inilah yang memblok `localhost:9999 → localhost:7676`: beda port = same-site tapi cross-origin. Header absen (curl, browser lama) lolos lapis ini dan ditangkap lapis lain.
+3. **`Origin`** — kalau ada, wajib ada di allow-list persis.
+
+Ditolak → `403 { error: 'Bootstrap not permitted' }` tanpa alasan/origin (alasan hanya masuk log server, sekali per pasangan reason+origin). Sukses → header `Cache-Control: no-store`, `Pragma: no-cache`, `Vary: Origin, Sec-Fetch-Site`, body cuma `{ token }` (field `origins` sudah dihapus, tidak ada yang memakainya).
+
+Perbandingan token di gate REST dan handshake socket pakai `crypto.timingSafeEqual` (dengan pengecekan panjang), bukan `!==`.
+
+Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-origin, atau non-API. UI tetap render walau bootstrap gagal — status bootstrap (`ok` / `forbidden` / `unreachable`) diekspos lewat `getBootstrapStatus()` dan ditampilkan sebagai banner yang menjelaskan supaya app dibuka di `http://localhost:3105`.
+
+> ⚠️ Ini **penjaga app lokal, bukan security boundary**. Lihat §6 untuk batas yang tersisa.
 
 **GitHub / Device Flow / LFS:**
 - PAT: token mentah hanya disimpan backend di `~/.elosagent/github.json`. Respons ke browser pakai bentuk publik tanpa token.
@@ -151,8 +176,8 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 ## 6. Risiko & Batasan yang Diketahui
 
 - **Tidak ada sandbox.** Perintah shell agent jalan langsung di host dengan permission user. Command guard + checkpoint mengurangi kesalahan, bukan isolasi.
-- **Bootstrap trust lemah.** `/api/health/bootstrap` tanpa auth mengembalikan session token; loopback origin di port mana pun diterima.
-- **Tidak ada CI.** Verifikasi manual. Ada unit test fokus untuk conversation repair & LFS, tapi belum ada suite integrasi/browser.
+- **Bootstrap masih bisa di-curl dari mesin yang sama.** Proses lokal tanpa header browser (`Origin`/`Sec-Fetch-Site` absen) lolos gate dan dapat token. Ini **batas yang diterima**: proses semacam itu sudah bisa membaca `~/.elosagent/*` langsung. Yang sudah ditutup adalah jalur *browser* dari halaman loopback port lain.
+- **Belum ada E2E/integrasi.** CI menjalankan `npm test` + `npm run build` di Node 20.x/22.x, tapi tes masih unit-level — belum ada suite integrasi/browser.
 - Device Flow & perilaku GitHub API **belum diuji dengan kredensial asli**. Jangan log token/device code saat menambah E2E.
 - LFS hanya mengenali pointer dan mencegah edit di UI — **tidak** download/upload objek LFS.
 - Preview file binary/besar dari remote masih terbatas. Push-local bisa meninggalkan repo baru kosong kalau langkah upload berikutnya gagal.
@@ -162,11 +187,11 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 
 ## 7. Prioritas Kerja Berikutnya
 
-1. **Redesign bootstrap & origin trust** — supaya halaman loopback sembarangan tidak bisa mendapat token proses. Jangan rusak Vite dev mode dan Socket.IO.
-2. **Tambah CI** untuk `npm test` + `npm run build`, lalu perluas tes: timing/race Device Flow, abort backoff, API bootstrap, pengumpulan file push, route GitHub.
-3. **E2E GitHub berkredensial** — PAT, semua terminal state Device Flow + `slow_down`, staging/commit, exclusion push-local, repo LFS asli.
-4. **Sandbox / permission model nyata** untuk shell & file tool di host.
-5. **Handling file besar/binary** dan transfer objek Git LFS sungguhan — hanya kalau memang masuk scope produk.
+1. **E2E GitHub berkredensial** — PAT, semua terminal state Device Flow + `slow_down`, staging/commit, exclusion push-local, repo LFS asli. Jangan log token/device code.
+2. **Perluas tes** di luar unit security: timing/race Device Flow, abort backoff, pengumpulan file push, route GitHub, dan tes integrasi HTTP untuk gate bootstrap/REST.
+3. **Sandbox / permission model nyata** untuk shell & file tool di host.
+4. **Handling file besar/binary** dan transfer objek Git LFS sungguhan — hanya kalau memang masuk scope produk.
+5. **Pecah modul besar** — `backend/src/index.ts`, `agent.ts`, `frontend/src/App.tsx` masih terlalu besar.
 
 ---
 
@@ -177,11 +202,13 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 | `MULAI.md` (ini) | Update kalau struktur, status, risiko, atau prioritas berubah. **Jaga tetap ringkas.** Ini yang dibaca sesi baru. |
 | `CHANGELOG.md` | Setiap milestone/perubahan selesai → catat. Format `## M{n} — YYYY-MM-DD` dengan `Added`, `Changed`, `Fixed`. |
 | `PRD.md` | Hanya kalau ada perubahan keputusan fitur/scope. Tulis ulang bagian yang berubah, jangan hapus. Update `## Versi`. |
-| `RESEARCH.md` | **APPEND ONLY.** Entry baru `### R{n} — Nama Sumber` dengan `**Mekanisme:**` dan `**Kenapa membantu:**`. Update §1 tabel, §3 sintesis, §4 checklist. |
 | `DECISIONS.md` | Setiap keputusan arsitektur/desain. Format: `## YYYY-MM-DD — Judul` + `Konteks`, `Opsi`, `Keputusan`, `Alasan`, `Konsekuensi`. |
 | `ARCHITECTURE.md` | Belum dibuat. Isi: struktur folder, data flow, component tree. |
+| `RESEARCH.md` | Belum dibuat (pernah direncanakan). Kalau dibuat: **APPEND ONLY**, entry `### R{n} — Nama Sumber` dengan `**Mekanisme:**` dan `**Kenapa membantu:**`. |
 
 **Alur menambah fitur:** cek PRD → cek DECISIONS → implementasi → tes + build hijau → update CHANGELOG → update §4/§7 file ini.
+
+**Kalau menambah/mengubah dependency:** commit ulang `package-lock.json` (jalankan `npm install`, jangan edit manual). CI pakai `npm ci` dan akan gagal kalau lock tidak sinkron dengan `package.json`.
 
 ---
 
@@ -223,3 +250,4 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 - **v7 (2026-07-31):** GitHub Phase 2 — push local + secret scan wajib.
 - **v8 (2026-08-02):** GitHub Phase 4 backend (Device Flow + LFS attributes). Build repair: modul hilang dipulihkan, kebocoran token diperbaiki, conversation repair diperbaiki, LFS read-only benar. Tes 5/5 + build hijau.
 - **v9 (2026-08-02):** `HANDOFF.md` digabung ke sini. **MULAI.md sekarang satu-satunya file yang wajib dibaca saat memulai sesi baru.**
+- **v10 (2026-08-02):** Redesign bootstrap & origin trust (`backend/src/security.ts`, allow-list persis, gate 3 lapis, `strictPort`, timing-safe token) + CI GitHub Actions + `package-lock.json` di-commit (CI pakai `npm ci`). Tes 22/22, build hijau. §3 dirapikan agar sesuai isi repo sebenarnya, §5 & §6 ditulis ulang, §7 dinomori ulang.

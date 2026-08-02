@@ -3,8 +3,21 @@ let sessionToken = '';
 let initialized = false;
 const nativeFetch = window.fetch.bind(window);
 
+/**
+ * 'pending' until initializeApi() has run.
+ * 'forbidden' means the backend refused to hand out a token for this page's
+ * origin — the app will render but every API call would 401, so the UI says so.
+ */
+export type BootstrapStatus = 'pending' | 'ok' | 'forbidden' | 'unreachable';
+
+let bootstrapStatus: BootstrapStatus = 'pending';
+
 export function getToken(): string {
   return sessionToken;
+}
+
+export function getBootstrapStatus(): BootstrapStatus {
+  return bootstrapStatus;
 }
 
 function isLocalApi(input: RequestInfo | URL): boolean {
@@ -36,10 +49,26 @@ export async function initializeApi(): Promise<void> {
   installFetchWrapper();
   try {
     const response = await nativeFetch('/api/health/bootstrap');
-    if (!response.ok) return;
+    // 403 = the backend is up but does not trust this origin. Recording it
+    // separately is what lets the UI explain the failure instead of silently
+    // rendering an app whose every request 401s.
+    if (response.status === 403) {
+      bootstrapStatus = 'forbidden';
+      return;
+    }
+    if (!response.ok) {
+      bootstrapStatus = 'unreachable';
+      return;
+    }
     const data = await response.json();
-    if (data && typeof data.token === 'string') sessionToken = data.token;
+    if (data && typeof data.token === 'string') {
+      sessionToken = data.token;
+      bootstrapStatus = 'ok';
+    } else {
+      bootstrapStatus = 'unreachable';
+    }
   } catch {
     // The UI must still render while the local backend is unavailable.
+    bootstrapStatus = 'unreachable';
   }
 }

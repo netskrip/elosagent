@@ -4,6 +4,35 @@
 
 ---
 
+## Security: Bootstrap & Origin Trust + CI — 2026-08-02
+
+### Added
+- `backend/src/security.ts`: pure, server-free origin/bootstrap policy — `parseAllowedOrigins`, `normalizeOrigin`, `isOriginAllowed`, `isLoopbackAddress`, `evaluateBootstrapRequest`, `tokensMatch`, `isTruthyEnv`, `createBootstrapRejectionLogger`.
+- `backend/test/security.test.ts`: 17 tests over the allow-list, loopback detection, the bootstrap decision (dev page, address bar, `localhost:9999` attack, `cross-site`, non-loopback peer, `ELOS_TRUST_REMOTE_BOOTSTRAP`), constant-time token comparison, and rejection-log de-duplication.
+- `.github/workflows/ci.yml`: `npm ci` → `npm test` → `npm run build` on push to `main` and on pull requests, Node 20.x/22.x matrix, `permissions: contents: read`, npm cache, install with `--ignore-scripts` (the root `postinstall` downloads Playwright Chromium, which CI does not need).
+- Committed a root `package-lock.json` (lockfileVersion 3, 268 packages, all platform-specific optional variants including win32 recorded). Without it `actions/setup-node`'s npm cache fails outright and CI would resolve fresh semver ranges on every run. Verified `npm ci --ignore-scripts` reproduces the tree and keeps tests and build green.
+- `ELOS_TRUST_REMOTE_BOOTSTRAP` env escape hatch for the documented LAN scenario; `ELOS_FRONTEND_ORIGIN` now accepts a comma-separated list.
+- Frontend bootstrap status (`getBootstrapStatus()`) plus a dismissible notice, in English and Indonesian, explaining a 403 or an unreachable backend instead of leaving the app silently broken.
+
+### Changed
+- The origin allow-list is derived from one `FRONTEND_PORT` constant (`localhost`, `127.0.0.1`, `[::1]` on 3105) and is applied identically to CORS, the REST gate and the Socket.IO handshake.
+- `GET /api/health/bootstrap` is still unauthenticated but now requires a loopback peer, an acceptable `Sec-Fetch-Site` (`same-origin`/`none`/absent) and an allow-listed `Origin`. Rejections return a generic `403 { error: 'Bootstrap not permitted' }`; the reason is logged server-side once per reason+origin pair.
+- Successful bootstrap responses set `Cache-Control: no-store`, `Pragma: no-cache` and `Vary: Origin, Sec-Fetch-Site`, and no longer include `origins` (nothing in `frontend/` read it).
+- Session-token comparisons in the REST gate and socket handshake use `crypto.timingSafeEqual` behind a length guard instead of `!==`.
+- `frontend/vite.config.ts` sets `strictPort: true` for `server` and `preview` from a named `FRONTEND_PORT` constant, so a busy port fails loudly instead of drifting to an untrusted origin.
+
+### Fixed
+- Any loopback origin on any port (`LOOPBACK_ORIGIN`) was accepted, so a page on any other local port could read `/api/health/bootstrap`, take the process session token, and drive the full REST + Socket.IO surface — including shell execution. The rule is gone; `:5173` is no longer trusted either.
+
+### Verified
+- `npm test`: 22/22 passed (5 pre-existing + 17 new).
+- `npm run build`: backend TypeScript and frontend TypeScript/Vite production build passed.
+- Bootstrap gate exercised over real HTTP: legitimate dev page, address bar and curl → `200` with `no-store`; `localhost:9999`, `evil.com` and `localhost:5173` → `403` with a generic body.
+- `grep -rn SESSION_TOKEN backend/src frontend/src`: four hits — generation, two constant-time comparisons, and the bootstrap response body. No token in any log line or error message.
+- No live network or GitHub calls.
+
+---
+
 ## Docs Consolidation — 2026-08-02
 
 ### Changed

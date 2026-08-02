@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io as socketIO, Socket } from 'socket.io-client';
-import { getToken } from './api';
+import { getToken, getBootstrapStatus } from './api';
 import FileTree from './components/FileTree';
 import ChatPanel from './components/ChatPanel';
 import type { ToolCallDisplay, FileChange } from './components/ChatPanel';
@@ -70,6 +70,36 @@ function backendWsPath(w: WorkspaceState): string {
     return `${w.github.owner}/${w.github.repo} @ ${w.github.branch}`;
   }
   return w.path;
+}
+
+/**
+ * Bootstrap failed → the app renders but every /api call would 401, which used
+ * to look like a random broken state. Say what happened and how to fix it.
+ * Overlaid (fixed) so it works on every screen without disturbing layouts that
+ * assume a full-height viewport. Never shows tokens or header values.
+ */
+function BootstrapNotice() {
+  const t = useT();
+  const [dismissed, setDismissed] = useState(false);
+  const status = getBootstrapStatus();
+  if (dismissed || status === 'ok' || status === 'pending') return null;
+  const forbidden = status === 'forbidden';
+  return (
+    <div className="conn-banner conn-banner-fixed" role="alert">
+      <span className="conn-banner-icon" aria-hidden="true">⚠</span>
+      <div className="conn-banner-body">
+        <strong>{forbidden ? t('bootstrap.forbiddenTitle') : t('bootstrap.unreachableTitle')}</strong>
+        <p>{forbidden ? t('bootstrap.forbiddenBody') : t('bootstrap.unreachableBody')}</p>
+        {forbidden && (
+          <p className="conn-banner-detail">{t('bootstrap.customOrigin')}: <code>ELOS_FRONTEND_ORIGIN</code></p>
+        )}
+      </div>
+      <div className="conn-banner-actions">
+        <button type="button" className="btn btn-sm" onClick={() => setDismissed(true)}>{t('common.close')}</button>
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => window.location.reload()}>{t('conn.reload')}</button>
+      </div>
+    </div>
+  );
 }
 
 export default function App() {
@@ -755,12 +785,13 @@ export default function App() {
   const handleProviderConfigured = () => setScreen('ide');
 
   // ── Screens ─────────────────────────────────────────
-  if (screen === 'workspace') return <WorkspaceSelect onWorkspaceOpened={handleWorkspaceOpened} onGithubRepoOpened={handleGithubRepoOpened} />;
-  if (screen === 'provider-setup') return <ProviderSetup onConfigured={handleProviderConfigured} />;
+  if (screen === 'workspace') return <><BootstrapNotice /><WorkspaceSelect onWorkspaceOpened={handleWorkspaceOpened} onGithubRepoOpened={handleGithubRepoOpened} /></>;
+  if (screen === 'provider-setup') return <><BootstrapNotice /><ProviderSetup onConfigured={handleProviderConfigured} /></>;
 
   // ── IDE Layout (Tasklet-style: Chat left, Workspace right) ──
   return (
     <div className="app">
+      <BootstrapNotice />
       <header className="app-header">
         <h1 className="app-logo">
           <span className="logo-icon" aria-hidden="true">⚡</span>
