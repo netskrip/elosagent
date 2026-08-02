@@ -19,6 +19,7 @@ import PushToGitHubModal from './components/PushToGitHubModal';
 import HistoryModal from './components/HistoryModal';
 import CreatePRModal from './components/CreatePRModal';
 import LanguageSwitcher from './components/LanguageSwitcher';
+import CheckpointPanel from './components/CheckpointPanel';
 import { useT, t as tr } from './i18n';
 
 type WorkspaceTab = 'preview' | 'code' | 'tools' | 'explore' | 'memory' | 'learning';
@@ -180,6 +181,7 @@ export default function App() {
   };
 
   const [showSettings, setShowSettings] = useState(false);
+  const [showCheckpoints, setShowCheckpoints] = useState(false);
   const [showCommitModal, setShowCommitModal] = useState(false);
   const [showPushModal, setShowPushModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
@@ -914,6 +916,7 @@ export default function App() {
             <span className={`status-dot ${connected ? 'connected' : 'disconnected'}`} aria-hidden="true" />
             <span className="conn-status-text">{connected ? t('header.connected') : t('header.disconnected')}</span>
           </span>
+          <button type="button" className="btn btn-icon" onClick={() => setShowCheckpoints(true)} title={t('cp.title')} aria-label={t('cp.title')} disabled={!activeWs}><span aria-hidden="true">⟲</span></button>
           <button type="button" className="btn btn-icon" onClick={() => setShowSettings(true)} title={t('header.settings')} aria-label={t('header.settings')}><span aria-hidden="true">⚙</span></button>
         </div>
       </header>
@@ -985,6 +988,20 @@ export default function App() {
       )}
 
       {showSettings && <ProviderSettings onClose={() => setShowSettings(false)} onChange={() => setProviderVersion(v => v + 1)} />}
+      {showCheckpoints && (
+        <CheckpointPanel
+          onClose={() => setShowCheckpoints(false)}
+          onRestored={() => {
+            // A rollback rewrites files underneath us: drop stale diffs, close the
+            // editor buffer (it may no longer match disk) and re-read the tree.
+            setDiffs([]);
+            setActiveDiffIdx(0);
+            setSelectedFile(null);
+            setEditorContent(null);
+            refreshTreeRef.current();
+          }}
+        />
+      )}
 
       {/* UX_REPORT #2: below 900px the three panes become one, with a switcher. */}
       {isNarrow && (
@@ -1142,7 +1159,29 @@ export default function App() {
                         setDiffs(prev => prev.filter((_, i) => i !== activeDiffIdx));
                         setActiveDiffIdx(0);
                       }}
-                      onReject={() => {
+                      onReject={async () => {
+                        // The agent has ALREADY written this file to disk — the diff is
+                        // shown after the fact. Rejecting therefore has to restore the
+                        // previous content; simply closing the tab (what this used to do)
+                        // silently KEPT the change while telling the user it was rejected.
+                        const d = diffs[activeDiffIdx];
+                        try {
+                          const res = await fetch('/api/files/write', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ path: d.path, content: d.oldContent }),
+                          });
+                          if (!res.ok) {
+                            const data = await res.json().catch(() => ({}));
+                            window.alert(`${tr('diff.rejectFailed')}: ${data.error || res.status}`);
+                            return; // keep the diff open so the user can retry
+                          }
+                          if (selectedFile === d.path) setEditorContent(d.oldContent);
+                          refreshTreeRef.current();
+                        } catch (err: any) {
+                          window.alert(`${tr('diff.rejectFailed')}: ${err?.message || err}`);
+                          return;
+                        }
                         setDiffs(prev => prev.filter((_, i) => i !== activeDiffIdx));
                         setActiveDiffIdx(Math.max(0, activeDiffIdx - 1));
                       }}

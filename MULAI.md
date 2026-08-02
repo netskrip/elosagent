@@ -14,7 +14,7 @@ Kalau kamu agent/AI yang baru masuk ke repo ini, urutannya:
 2. Pastikan baseline hijau dulu:
    ```sh
    npm install --ignore-scripts
-   npm test          # harus 44/44 lulus
+   npm test          # harus 71/71 lulus
    npm run build     # harus sukses
    ```
    Kalau salah satu gagal — **perbaiki itu dulu**, jangan tambah fitur.
@@ -52,7 +52,7 @@ Produknya bukan model AI-nya, tapi **harness** di sekelilingnya: streaming chat,
 ```sh
 npm install          # termasuk postinstall Playwright Chromium
 npm run dev          # frontend :3105, backend :7676
-npm test             # Node test runner via tsx — 44 tes fokus
+npm test             # Node test runner via tsx — 71 tes fokus
 npm run build
 ```
 
@@ -132,9 +132,9 @@ elosagent/
 
 **Fase:** Stabilization. Semua fitur inti + GitHub Phase 1–4 backend selesai. Build & test hijau.
 
-**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial).
+**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial) → **M18: Checkpoint UI + perbaikan blank-chat**.
 
-**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (44/44: 5 lama + 17 security + 7 secret scanner + 15 Device Flow), `npm run build` ✅. CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (71/71: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state), `npm run build` ✅. CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
 
 **Highlight fitur:**
 - **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
@@ -142,7 +142,8 @@ elosagent/
 - **GitHub:** connect PAT (classic/fine-grained, auto-detect) + Device Flow opsional. Browse repo → jadi workspace. Edit → **staging buffer** (bukan auto-commit). Commit batch atomic via Tree API dengan conflict detection `baseSha`. Push local → repo baru + secret scan wajib. Branch switch, pull, history, create PR, conflict resolve (keep mine / keep theirs). ETag caching (304 tidak kena rate limit).
 - **Background Explore:** auto-scan codebase saat buka workspace — stack detection, structure tree, file groups. Zero LLM token, non-blocking, abortable.
 - **Tools panel:** activity log real-time, auto-open + auto-scroll. Chat tetap bersih (teks saja).
-- **Diff view:** agent edit file → auto-switch ke Code tab, diff hijau `+` / merah `-`.
+- **Diff view:** agent edit file → auto-switch ke Code tab, diff hijau `+` / merah `-`. **Reject benar-benar mengembalikan file** (agent sudah menulis ke disk sebelum diff tampil).
+- **Checkpoint UI (M18):** tombol ⟲ di header → daftar checkpoint (label, waktu, hash) + Restore dengan konfirmasi dua langkah. Snapshot otomatis sebelum tiap giliran agent; riwayat **append-only** jadi rollback pun bisa dibatalkan.
 - **Shell adaptif:** deteksi Git Bash di Windows → perintah Unix jalan langsung. Fallback mapping PowerShell + error hint.
 
 ---
@@ -191,6 +192,13 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 ---
 
 ## 7. Prioritas Kerja Berikutnya
+
+> **Update M18 (2026-08-02):** prioritas #2 (perluas tes) berlanjut — sekarang 71 tes, termasuk
+> round-trip checkpoint terhadap git asli. Item "checkpoint belum punya UI" sudah **selesai**.
+> Prioritas #1 (E2E GitHub berkredensial) **masih terbuka** dan tetap milik user (§7.5 #2).
+> Catatan utang baru: frontend belum punya test runner sendiri — logika murni frontend diuji lewat
+> `backend/test/chatstate.test.ts` yang mengimpor `frontend/src/lib/chatState.ts` langsung.
+> Itu solusi sementara; menambah Vitest di frontend adalah kandidat kuat untuk sesi berikutnya.
 
 1. **E2E GitHub berkredensial** — PAT, semua terminal state Device Flow + `slow_down`, staging/commit, exclusion push-local, repo LFS asli. Jangan log token/device code.
 2. **Perluas tes** di luar unit security — **sisa** yang belum: abort backoff, pengumpulan file
@@ -293,3 +301,12 @@ Jangan buang waktu/kredit mencoba ini sendiri — laporkan saja ke user kalau be
 - **v12 (2026-08-02):** Koreksi dokumen: jumlah tes di §0/§3 disamakan jadi 29, klaim
   "CI sudah ada" di §4 diperbaiki (workflow belum ter-push), dan ditambah §7.5 (tugas
   yang hanya bisa dikerjakan user) + §7.6 (cara kerja kalau kredit terbatas).
+- **v14 (2026-08-02):** **M18 — Checkpoint UI + perbaikan blank-chat.** Checkpoint yang sejak M16
+  hanya bisa diakses agent kini punya REST endpoint + panel UI (tombol ⟲) dengan Restore
+  berkonfirmasi. Validator murni `isValidCheckpointHash`/`sanitizeCheckpointLabel` menjaga input
+  REST tetap di ruang nilai (argv git menerima flag walau tanpa shell). Perbaikan: (1) snapshot
+  kosong tidak lagi menghapus transkrip saat reconnect — penyebab "chat blank", (2) socket putus
+  di tengah giliran tidak lagi mengunci composer selamanya — penyebab "loading blank",
+  (3) tombol Reject pada diff kini benar-benar mengembalikan file, (4) `rollbackTo` tidak lagi
+  meng-orphan safety snapshot-nya sendiri (riwayat jadi append-only) sehingga rollback benar-benar
+  bisa dibatalkan. Tes 71/71, build hijau. Utang baru: frontend belum punya test runner sendiri.

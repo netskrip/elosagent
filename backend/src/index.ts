@@ -348,6 +348,45 @@ app.post('/api/files/write', async (req, res) => {
   }
 });
 
+import { listCheckpoints, createCheckpoint, rollbackTo, isValidCheckpointHash, sanitizeCheckpointLabel } from './checkpoint';
+
+// ── Checkpoints API (M18) ─────────────────────────
+// The snapshot engine has existed since M16 and auto-snapshots before every
+// agent turn, but it was reachable only as an *agent tool* — the human had no
+// way to see or restore a checkpoint except by asking the agent to do it. Since
+// there is no sandbox (shell runs on the host as the user), the person needs a
+// direct hand on the undo lever. These three endpoints put it in the UI.
+app.get('/api/checkpoints', (req, res) => {
+  if (!workspacePath) return res.status(400).json({ error: 'No workspace open' });
+  try {
+    res.json({ checkpoints: listCheckpoints(workspacePath) });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/checkpoints', (req, res) => {
+  if (!workspacePath) return res.status(400).json({ error: 'No workspace open' });
+  const { label } = req.body || {};
+  if (label !== undefined && typeof label !== 'string') {
+    return res.status(400).json({ error: 'label must be a string' });
+  }
+  const result = createCheckpoint(workspacePath, sanitizeCheckpointLabel(label) || 'manual checkpoint');
+  if (!result.ok) return res.status(500).json({ error: result.error });
+  res.json({ ok: true, hash: result.hash });
+});
+
+app.post('/api/checkpoints/rollback', (req, res) => {
+  if (!workspacePath) return res.status(400).json({ error: 'No workspace open' });
+  const { hash } = req.body || {};
+  if (!isValidCheckpointHash(hash)) {
+    return res.status(400).json({ error: 'hash must be a valid checkpoint hash' });
+  }
+  const result = rollbackTo(workspacePath, hash);
+  if (!result.ok) return res.status(400).json({ error: result.error });
+  res.json({ ok: true });
+});
+
 // ── Workspace API ─────────────────────────────────
 app.post('/api/workspace/open', (req, res) => {
   const { path } = req.body;

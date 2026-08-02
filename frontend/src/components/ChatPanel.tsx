@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import { useT, t as tr } from '../i18n';
+import { findLiveAssistant, shouldApplyHistory } from '../lib/chatState';
 
 // ── Types ──────────────────────────────────────────
 export interface ToolCallDisplay {
@@ -152,15 +153,8 @@ function newSessionName(sessions: ChatSession[]): string {
 
 const MAX_TEXTAREA_LINES = 5;
 
-// Find the LAST assistant message that is still streaming (done:false).
-// System notifications / errors are appended as done:true assistant messages —
-// appending to those would orphan the real streaming bubble.
-function findLiveAssistant(prev: ChatMessage[]): number {
-  for (let i = prev.length - 1; i >= 0; i--) {
-    if (prev[i].role === 'assistant' && !prev[i].done) return i;
-  }
-  return -1;
-}
+// findLiveAssistant / shouldApplyHistory live in ../lib/chatState so they can be
+// unit-tested (they decide when the transcript is rewritten).
 
 export default function ChatPanel({ socket, workspaceOpen, connected = true, providerVersion = 0, onToolCallsChange, onToolsRunning, onFileChanged, onFileAboutToChange, onOpenFile, onOpenPreview }: Props) {
   const t = useT();
@@ -372,9 +366,15 @@ export default function ChatPanel({ socket, workspaceOpen, connected = true, pro
       setResumeOffer(!!data?.hasResume);
     };
     const onHistory = (msgs: ChatMessage[]) => {
-      // Don't let a stale history snapshot clobber live streaming state.
-      if (waitingRef.current) return;
-      updateMessages(() => msgs);
+      // See shouldApplyHistory: guards both a mid-turn snapshot AND the empty
+      // snapshot the backend returns after a reconnect (conversations are keyed
+      // by socket.id), which used to blank the whole chat.
+      const sid = activeSessionRef.current;
+      setSessions(prev => prev.map(s => {
+        if (s.id !== sid) return s;
+        if (!shouldApplyHistory(msgs, s.messages, waitingRef.current)) return s;
+        return { ...s, messages: msgs };
+      }));
     };
     const onToolsHistory = (tools: ToolCallDisplay[]) => {
       if (tools.length > 0) {
@@ -425,6 +425,29 @@ export default function ChatPanel({ socket, workspaceOpen, connected = true, pro
     socket.on('tools:history', onToolsHistory);
     return () => { socket.off('chat:token', onToken); socket.off('chat:tool-start', onToolStart); socket.off('chat:tool-result', onToolResult); socket.off('chat:done', onDone); socket.off('chat:error', onError); socket.off('chat:stopped', onStopped); socket.off('chat:usage', onUsage); socket.off('chat:history', onHistory); socket.off('chat:resume-state', onResumeState); socket.off('chat:system-notification', onSystemNotification); socket.off('chat:subagent-progress', onSubagentProgress); socket.off('tools:history', onToolsHistory); };
   }, [socket]);
+
+  // A socket that drops mid-turn used to leave the composer disabled forever:
+  // the backend keys the running agent by socket.id, so after a reconnect the
+  // interrupted turn can never deliver 'chat:done' and the thinking dots spin
+  // for good. Close the turn locally so the user gets their input back.
+  const wasConnectedRef = useRef(connected);
+  useEffect(() => {
+    if (wasConnectedRef.current && !connected && waitingRef.current) {
+      updateMessages((prev) => {
+        const idx = findLiveAssistant(prev);
+        if (idx < 0) return prev;
+        const last = prev[idx];
+        return [...prev.slice(0, idx), { ...last, done: true, stopped: true }, ...prev.slice(idx + 1)];
+      });
+      updateMessages((prev) => [...prev, {
+        role: 'assistant' as const,
+        text: `[Error] ${tr('chat.lostMidTurn')}`,
+        toolCalls: [], done: true, timestamp: Date.now(),
+      }]);
+      setWaiting(false);
+    }
+    wasConnectedRef.current = connected;
+  }, [connected]);
 
   // ── Send ───────────────────────────────────────────
   const sendText = (text: string) => {

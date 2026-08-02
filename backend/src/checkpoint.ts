@@ -11,6 +11,31 @@ import { join } from 'path';
 // workspace. We never create a .git in the project root, never touch the
 // user's commits/branches.
 
+// ── Pure input validation (M18) ────────────────────
+// Hash and label now arrive from REST (a human clicking Restore), not just from
+// trusted internal calls. They reach git through execFile argv with no shell, so
+// classic command injection is impossible — but argv still accepts *flags*. A
+// "hash" of "--upload-pack=..." or a label starting with "-" would be parsed as
+// an option instead of a value. These keep untrusted input in the value space.
+// Pure and exported so they are unit-testable (the security.ts pattern).
+
+/** A checkpoint hash is a short or full hex git object id — nothing else. */
+export function isValidCheckpointHash(hash: unknown): hash is string {
+  return typeof hash === 'string' && /^[0-9a-f]{4,40}$/i.test(hash);
+}
+
+/** Make any label safe as a single-line, non-flag commit subject. */
+export function sanitizeCheckpointLabel(label: unknown): string {
+  if (typeof label !== 'string') return '';
+  return label
+    .replace(/[\u0000-\u001f\u007f]/g, ' ') // control chars incl. newline (would split the subject)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^-+/, '')                      // never let it look like a flag
+    .trim()
+    .slice(0, 72);
+}
+
 function gitDir(ws: string): string {
   return join(ws, '.webide', '.checkpoints.git');
 }
@@ -55,7 +80,7 @@ export function createCheckpoint(ws: string, label: string): { ok: boolean; hash
   try {
     git(ws, ['add', '-A']);
     // Allow empty so we always have a marker even if nothing changed.
-    git(ws, ['commit', '-q', '--allow-empty', '-m', label]);
+    git(ws, ['commit', '-q', '--allow-empty', '-m', sanitizeCheckpointLabel(label) || 'checkpoint']);
     const hash = git(ws, ['rev-parse', '--short', 'HEAD']).trim();
     return { ok: true, hash };
   } catch (e: any) {
@@ -79,16 +104,23 @@ export function listCheckpoints(ws: string): CheckpointEntry[] {
 
 /** Roll the workspace back to a checkpoint (destructive: discards later changes). */
 export function rollbackTo(ws: string, hash: string): { ok: boolean; error?: string } {
+  if (!isValidCheckpointHash(hash)) return { ok: false, error: 'invalid checkpoint hash' };
   if (!existsSync(gitDir(ws))) return { ok: false, error: 'no checkpoints exist yet' };
   try {
     // Snapshot current state first so the rollback itself is undoable.
-    createCheckpoint(ws, 'pre-rollback safety snapshot');
+    const safety = createCheckpoint(ws, 'pre-rollback safety snapshot');
+    if (!safety.ok) return { ok: false, error: `could not take safety snapshot: ${safety.error}` };
     // Reset tracked files to the checkpoint (also deletes files added since).
     git(ws, ['read-tree', hash]);          // stage = checkpoint tree
     git(ws, ['checkout-index', '-a', '-f']); // write staged files to work-tree
     git(ws, ['clean', '-fdq', '-e', 'node_modules', '-e', '.webide']); // remove untracked extras
-    // Move HEAD marker so subsequent checkpoints branch from here.
-    git(ws, ['reset', '--soft', hash]);
+    // History stays APPEND-ONLY: record the restored state as a new checkpoint on
+    // top of the safety snapshot. The previous `reset --soft <hash>` moved HEAD
+    // *below* the safety snapshot, which orphaned it — listCheckpoints walks HEAD,
+    // so the snapshot vanished from the list and "a rollback is undoable" was only
+    // true via reflog surgery. Now every state the user has seen stays reachable.
+    const restored = createCheckpoint(ws, `restored to ${hash}`);
+    if (!restored.ok) return { ok: false, error: restored.error };
     return { ok: true };
   } catch (e: any) {
     return { ok: false, error: e?.message || String(e) };

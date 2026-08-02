@@ -4,6 +4,47 @@
 
 ---
 
+## Checkpoint UI + Blank-Chat Fixes (M18) — 2026-08-02
+
+### Added
+- **Checkpoints are reachable by the human.** `GET /api/checkpoints`, `POST /api/checkpoints`,
+  `POST /api/checkpoints/rollback` in `backend/src/index.ts` (auth-gated like every `/api` route).
+  The snapshot engine has existed since M16 and auto-snapshots before every agent turn, but it was
+  only reachable as an *agent tool* — the sole route to an undo was asking the agent in chat.
+  Since there is no sandbox and shell runs on the host, the user needs a direct hand on the lever.
+- `frontend/src/components/CheckpointPanel.tsx`: checkpoint timeline (label, relative time, hash)
+  with Restore behind a deliberate two-step confirm, a "save checkpoint now" button, and Esc-to-close.
+  Reachable from the ⟲ header button. Fully translated (EN + ID).
+- `isValidCheckpointHash` / `sanitizeCheckpointLabel` in `backend/src/checkpoint.ts`: pure, exported
+  validators (the `security.ts` pattern). git runs via execFile with no shell, so command injection
+  was never possible — but argv still parses leading dashes as *options*, so a "hash" of
+  `--upload-pack=…` or a label starting with `-` had to be kept out of the value space.
+- `frontend/src/lib/chatState.ts`: `findLiveAssistant` and `shouldApplyHistory` extracted from
+  `ChatPanel` as pure, dependency-free functions so the transcript rules can be unit-tested.
+- `backend/test/checkpoint.test.ts` (16 tests) and `backend/test/chatstate.test.ts` (11 tests).
+  The checkpoint tests round-trip against real git in a temp workspace — offline, no credentials.
+
+### Fixed
+- **Blank chat after a reconnect.** `conversations` is keyed by `socket.id`, so any reconnect
+  produced a miss and the backend answered `chat:get-history` with an EMPTY array — which the
+  frontend applied, erasing a full transcript from the screen over nothing but a new socket id.
+  An empty snapshot may now never replace a non-empty transcript.
+- **Chat stuck loading forever.** If the socket dropped mid-turn, `waiting` was never cleared and
+  the interrupted turn could never deliver `chat:done` (the agent is keyed by the old socket.id),
+  so the thinking dots span indefinitely with the composer disabled. The turn is now closed locally
+  on disconnect with an explanatory notice.
+- **"Reject" on a diff silently kept the change.** `onReject` only filtered the diff out of local
+  state; the agent had already written the file to disk, so the rejected edit survived. Reject now
+  restores the previous content via `/api/files/write`, keeps the diff open if the write fails, and
+  refreshes the tree.
+- **A rollback was not actually undoable.** `rollbackTo` ended with `reset --soft <hash>`, moving
+  HEAD *below* the "pre-rollback safety snapshot" it had just taken and orphaning it — and
+  `listCheckpoints` walks HEAD, so the snapshot vanished from the list and the only way back was
+  reflog surgery. History is now append-only: the restored state is recorded as a new checkpoint,
+  so every state the user has seen stays reachable and a restore can genuinely be reversed.
+
+---
+
 ## Device Flow Timing & Race Coverage — 2026-08-02
 
 ### Added
