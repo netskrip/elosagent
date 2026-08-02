@@ -1,9 +1,17 @@
-import { getClient } from './provider';
+import { getClient, getActiveProvider, listProviders } from './provider';
 import { executeTool, ToolResult, getActiveToolDefinitions, toolGroupsHint, groupForTool, hasUnixShell } from './tools';
 import { runSubagent } from './subagent';
 import { buildSkillRegistry } from './skills';
 import { readActiveInstincts, readBestSkill } from './learning';
 import { createCheckpoint } from './checkpoint';
+import {
+  classifyProviderError, decideRetry, describeFailure, formatRetryNotice,
+  type Classification,
+} from './llmerror';
+import {
+  detectProfile, runChecks, decideRepair, formatRepairFeedback, formatVerifySummary,
+  type VerifyProfile,
+} from './verify';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
@@ -74,8 +82,21 @@ AUTOMATICALLY use \`save_memory\` when:
 
 AT SESSION START, use \`search_memory\` to recall relevant context from previous sessions. This helps you remember where you left off.
 
-## Verification Loop (MANDATORY — this is how you ensure quality)
-After EVERY file edit or write, you MUST verify your changes by running the appropriate command:
+## Verify Gate (AUTOMATIC — you cannot finish a turn while it is red)
+If this project defines test / build / typecheck scripts, they run AUTOMATICALLY after you
+edit files and stop replying. You do not call them and you cannot skip them. If they fail,
+the failures come back to you and you get a limited number of repair attempts before the
+turn is handed back to the user.
+
+Consequences you should plan around:
+- Finishing with broken code is not an option any more, so prefer small verifiable steps.
+- NEVER delete, skip or weaken a test, and never edit the check commands, to make the gate
+  pass. That is treated as a failure of the change, not a success.
+- You may still run the checks yourself while working — that is often faster than waiting
+  for the gate — but you no longer need a final "let me verify" step just to be safe.
+
+## Verification Loop (while you work)
+After a file edit or write, verifying early is still the cheapest way to catch a mistake:
 
 1. **Write/Edit** → make your changes
 2. **Verify immediately** → run build/typecheck/test:
@@ -180,26 +201,16 @@ export function resetToolCallCount(): void {
   lastPromptTokens = 0;
 }
 
-// ── Transient error retry ──────────────────────────
-// Some OpenAI-compatible gateways (Cloudflare/WAF/rate-limit) intermittently
-// return 403 "Your request was blocked", 429, or 5xx for otherwise-valid
-// requests. Retry with exponential backoff before surfacing the error.
-export const RETRYABLE_STATUS = new Set([403, 408, 429, 500, 502, 503, 504]);
-export const MAX_RETRIES = 3;
+// ── Provider failure handling (M20) ────────────────
+// Classification, back-off schedules and user-facing copy live in llmerror.ts
+// (pure and fully tested). This file owns only the orchestration: sleep, abort,
+// telling the user what is happening, and giving up in a useful way.
+//
+// The single most important rule here: a failure that will never succeed is not
+// retried. Being out of credit is not a transient condition, and four polite
+// retries against a dry account only delay the sentence "top up your account".
 
-/** Providers report the code on the SDK error or on a raw response. Read both. */
-export function statusOf(err: any): number | undefined {
-  return err?.status ?? err?.response?.status;
-}
-
-/**
- * Back-off before retry `attempt` (0-based): 0.5s, 1s, 2s plus up to 300ms of
- * jitter so a fleet of clients does not resynchronise onto the same retry tick.
- * Jitter is injected rather than read from Math.random so it can be pinned.
- */
-export function computeRetryDelay(attempt: number, rand: () => number = Math.random): number {
-  return 500 * Math.pow(2, attempt) + Math.floor(rand() * 300);
-}
+export { statusOf } from './llmerror';
 
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
@@ -216,6 +227,35 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** Error thrown once retrying is pointless or exhausted. Carries the verdict. */
+export class ProviderFailure extends Error {
+  readonly classification: Classification;
+  readonly userCanRetry: boolean;
+  readonly attempts: number;
+  constructor(message: string, classification: Classification, userCanRetry: boolean, attempts: number) {
+    super(message);
+    this.name = 'ProviderFailure';
+    this.classification = classification;
+    this.userCanRetry = userCanRetry;
+    this.attempts = attempts;
+  }
+}
+
+/** Names the active provider so a failure message can say who refused and what else is available. */
+export function providerContext(): { providerName?: string; model?: string; otherProviders?: number } {
+  try {
+    const active = getActiveProvider();
+    const total = listProviders().length;
+    return {
+      providerName: active?.name,
+      model: active?.selectedModel,
+      otherProviders: Math.max(0, total - 1),
+    };
+  } catch {
+    return {}; // never let diagnostics break the error path
+  }
+}
+
 /**
  * Seams for the retry loop. Production passes nothing and keeps the real clock,
  * real jitter and real console; tests inject so the suite runs in milliseconds
@@ -225,6 +265,11 @@ export interface RetryDeps {
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
   randomFn?: () => number;
   warn?: (message: string) => void;
+  /** Shown to the user while a retry is pending — silence during a 30s wait reads as a hang. */
+  onNotice?: (text: string) => void;
+  /** Names the failure properly in the final message. */
+  context?: { providerName?: string; model?: string; otherProviders?: number };
+  now?: () => number;
 }
 
 export async function createStreamWithRetry(
@@ -236,31 +281,38 @@ export async function createStreamWithRetry(
   const sleepFn = deps.sleepFn ?? sleep;
   const randomFn = deps.randomFn ?? Math.random;
   const warn = deps.warn ?? ((message: string) => console.warn(message));
-  let lastErr: any;
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  const now = deps.now ?? Date.now;
+
+  let attempt = 0;
+  let waited = 0;
+  let last: Classification | undefined;
+
+  for (;;) {
     if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
     try {
       return await client.chat.completions.create(body, signal ? { signal } : undefined);
     } catch (err: any) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
-      lastErr = err;
-      const status = statusOf(err);
-      const retryable = RETRYABLE_STATUS.has(status as number);
-      if (!retryable || attempt === MAX_RETRIES) break;
-      const delay = computeRetryDelay(attempt, randomFn); // 0.5s,1s,2s (+jitter)
-      warn(`[agent] LLM call failed (status ${status}). Retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms...`);
-      await sleepFn(delay, signal);
+
+      const c = classifyProviderError(err, now());
+      last = c;
+      const decision = decideRetry(c, attempt, waited, randomFn);
+
+      if (!decision.retry) {
+        const advice = describeFailure(c, { ...deps.context, attempts: attempt, reason: decision.reason });
+        warn(`[agent] provider failure (${c.kind}${c.status ? ` ${c.status}` : ''}) after ${attempt} retr${attempt === 1 ? 'y' : 'ies'}: ${c.providerMessage}`);
+        throw new ProviderFailure(advice.message, c, advice.userCanRetry, attempt);
+      }
+
+      const notice = formatRetryNotice(c, attempt, decision.delayMs);
+      warn(`[agent] ${notice}`);
+      deps.onNotice?.(notice);
+
+      await sleepFn(decision.delayMs, signal);
+      waited += decision.delayMs;
+      attempt++;
     }
   }
-  const status = statusOf(lastErr);
-  if (status === 403) {
-    throw new Error(
-      `Provider blocked the request (403) after ${MAX_RETRIES} retries. ` +
-      `This is usually a temporary gateway/WAF issue on the provider side, not your workspace. ` +
-      `Please try again in a moment.`,
-    );
-  }
-  throw lastErr;
 }
 
 // ── Compaction (P7: one chat = many model sessions) ──
@@ -326,10 +378,13 @@ async function maybeCompact(
   conversation: Message[],
   workspacePath: string | null,
   events: AgentEvents,
+  force = false,
 ): Promise<boolean> {
   // Trigger on real prompt tokens (accurate) OR char estimate (fallback for the
-  // first turn before any usage is known).
-  const overTokens = lastPromptTokens >= COMPACT_TOKEN_BUDGET;
+  // first turn before any usage is known). `force` is the provider telling us
+  // the prompt is too long — its opinion outranks our estimate, which was
+  // evidently wrong or the request would not have been rejected.
+  const overTokens = force || lastPromptTokens >= COMPACT_TOKEN_BUDGET;
   const overChars = convCharSize(conversation) >= COMPACT_CHAR_BUDGET;
   if (!overTokens && !overChars) return false;
   if (conversation.length <= KEEP_RECENT_MESSAGES + 2) return false;
@@ -577,8 +632,16 @@ export async function runAgent(
   // Add user message
   conversation.push({ role: 'user', content: userMessage });
 
+  let recoveredContextOverflow = false;
   let loopCount = 0;
   const MAX_LOOPS = 40;
+  // ── Verify gate state (M19) ────────────────────────
+  // Detected lazily: only a turn that actually edits files pays for detection.
+  let verifyProfile: VerifyProfile | null = null;
+  let verifyAttempts = 0;
+  let lastVerifySignature: string | null = null;
+  let mutatedThisTurn = false;
+  const verifyDisabled = /^(off|0|false|no)$/i.test(process.env.ELOS_VERIFY || '');
   let fullTextFallback = '';
   let compactedThisTurn = false; // compact at most once per user turn (avoid runaway)
   // Tool gating (P2): start with only core tools; the agent pulls in heavier
@@ -610,15 +673,35 @@ export async function runAgent(
         { role: 'system', content: buildRuntimeTail(workspacePath, isFirstMessage && loopCount === 1, enabledGroups, wantOnboard && loopCount === 1) }, // volatile tail
       ];
 
-      // ── Call LLM (with auto-retry for transient gateway errors) ─────
-      const stream = await createStreamWithRetry(client, {
-        model,
-        messages: messages as any,
-        tools: getActiveToolDefinitions(enabledGroups), // gated: core + enabled groups (P2)
-        stream: true as const,
-        stream_options: { include_usage: true }, // ask provider to send usage in the final chunk
-        max_tokens: 8192,
-      }, signal);
+      // ── Call LLM (classified auto-retry, M20) ───────────────────────
+      // Transient failures are retried with a back-off matched to the cause;
+      // fatal ones (no credit, bad key, unknown model) fail immediately with an
+      // instruction instead of a status code.
+      let stream: any;
+      try {
+        stream = await createStreamWithRetry(client, {
+          model,
+          messages: messages as any,
+          tools: getActiveToolDefinitions(enabledGroups), // gated: core + enabled groups (P2)
+          stream: true as const,
+          stream_options: { include_usage: true }, // ask provider to send usage in the final chunk
+          max_tokens: 8192,
+        }, signal, {
+          onNotice: (text) => events.onSystemNotification?.('provider', text),
+          context: providerContext(),
+        });
+      } catch (err: any) {
+        // The prompt was too long for this model. Our own budget said otherwise,
+        // so trust the provider, compact hard, and try once more — losing a turn
+        // to a context wall when a summary would have saved it is a bad trade.
+        if (err instanceof ProviderFailure && err.classification.kind === 'context_length' && !recoveredContextOverflow) {
+          recoveredContextOverflow = true;
+          events.onSystemNotification?.('provider', 'Prompt exceeded the model context — compacting and retrying once.');
+          const didCompact = await maybeCompact(client, model, conversation, workspacePath, events, true);
+          if (didCompact) { compactedThisTurn = true; continue; }
+        }
+        throw err;
+      }
 
       let fullText = '';
       let reasoningText = '';
@@ -668,6 +751,53 @@ export async function runAgent(
 
       if (toolCalls.length === 0) {
         conversation.push({ role: 'assistant', content: fullText });
+
+        // ── Verify gate (M19) ─────────────────────────
+        // The model says it is done. Before we believe it, the project's own
+        // checks get a veto. Zero tokens when green; on red the model gets the
+        // trimmed failure and a bounded number of attempts to fix it.
+        // Only turns that actually touched files are gated — a question about
+        // the code should never trigger a test run.
+        if (workspacePath && !isRemote && mutatedThisTurn && !verifyDisabled) {
+          if (!verifyProfile) verifyProfile = detectProfile(workspacePath);
+
+          if (verifyProfile.enabled) {
+            events.onSystemNotification?.('verify', `Verifying (${verifyProfile.checks.map(c => c.id).join(' → ')})…`);
+            const run = runChecks(workspacePath, verifyProfile);
+            if (signal?.aborted) { events.onStopped?.(); return; }
+
+            const decision = decideRepair(run, lastVerifySignature, verifyAttempts, verifyProfile.maxAttempts);
+            lastVerifySignature = run.signature;
+            events.onSystemNotification?.('verify', formatVerifySummary(run));
+
+            if (decision.action === 'retry') {
+              verifyAttempts = decision.attempt;
+              // System role, not tool role: this is the harness speaking, and
+              // it must not look like something the model chose to run.
+              conversation.push({
+                role: 'system',
+                content: formatRepairFeedback(run, decision.attempt, verifyProfile.maxAttempts),
+              });
+              continue; // back into the loop — the model repairs, then we re-gate
+            }
+
+            if (decision.action === 'give_up') {
+              const why = decision.reason === 'no_progress'
+                ? 'the same failure repeated with no progress'
+                : `${verifyProfile.maxAttempts} repair attempts were used`;
+              events.onSystemNotification?.(
+                'verify',
+                `Stopped repairing — ${why}. The workspace is still red: restore a checkpoint or take it from here.`,
+              );
+              events.onDone(
+                `${fullText}\n\n⚠️ **Verify gate is red** — ${why}. ${formatVerifySummary(run)}\n` +
+                `Nothing was reverted; your checkpoint from the start of this turn is available under Restore.`,
+              );
+              return;
+            }
+          }
+        }
+
         events.onDone(fullText);
         return;
       }
@@ -727,6 +857,12 @@ export async function runAgent(
         toolResults.push(result);
         events.onToolResult(result.tool_use_id, result.content, !!result.is_error);
         globalToolCallCount++;
+
+        // A turn only faces the verify gate if it actually changed the code.
+        // Read-only turns (questions, exploration) stay free.
+        if ((tc.name === 'write_file' || tc.name === 'edit_file') && !result.is_error) {
+          mutatedThisTurn = true;
+        }
 
         // Track consecutive errors for self-correction
         if (tc.name === 'run_command' && result.is_error) {

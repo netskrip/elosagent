@@ -725,3 +725,54 @@ Dari semua riset, ini fitur yang bikin user **tidak perlu ngulang**:
 - **2026-07-29 v2** — Ditambahkan §7 (Solusi "Context Habis, Ganti Chat Tapi Gak Perlu Ngulang"). Sumber: R2 (ECC memory vault, compaction, instincts, handoff) + R3 (Anthropic multi-agent, compaction, note-taking). Ditambahkan alur lengkap satu sesi tak terbatas + perbandingan teknik + prioritas implementasi.
 - **2026-07-29 v3** — Ditambahkan **R4 code-review-graph** (tree-sitter repo map, 82x hemat token), **R5 mattpocock/skills** (2-tier invocation, progressive disclosure, router), **R6 ai-agent-book** (KV-cache discipline, dual-loop learning system, circuit breaker). Update §4 checklist: tandai yang sudah diimplementasi (M0-M6) + tambah CI-14 s/d CI-24 (rekomendasi berikutnya + learning system). Prioritas #1 berikutnya: **KV-cache discipline (CI-14)** — dampak token/latency terbesar, infra ringan.
 - **2026-07-31 v4** — Ditambahkan **R11 GitHub Integration** (remote workspace via GitHub API). Riset flow edit-staging-commit, PAT auth, Octokit SDK. Update §4 checklist: tambah CI-25 GitHub Integration.
+
+---
+
+### R12 — Harness / Loop / Graph: Rekayasa di Sekitar Model
+
+**Peran:** menjawab **"kalau model dikunci, seberapa besar sisa ruang perbaikan?"** — dan urutan
+mengerjakannya.
+
+**Temuan inti (LangChain, Feb 2026, Terminal-Bench 2.0, model dikunci di `gpt-5.2-codex`):**
+52.8% → 66.5% murni dari rekayasa harness. Baseline 52.8% itu **sudah** harness yang berfungsi
+(`deepagents-cli`), jadi 13.7 poin adalah *harness lumayan → harness disetel*, bukan *tanpa harness →
+harness*. Nilai sesungguhnya dari "semua yang di sekitar model" hampir pasti lebih besar dari itu;
+eksperimen ini tidak mengukurnya.
+
+**Angka yang paling berguna justru yang turun:** reasoning maksimum di **semua** langkah = 53.9%.
+Reasoning maksimum hanya di **dua titik** (planning & verification, pola `xhigh`–`high`–`xhigh`) =
+66.5%. Berpikir keras di tengah eksekusi bukan cuma mahal, tapi lebih buruk.
+
+| Lapis | Isi | Kekuatan bukti |
+|---|---|---|
+| **Harness** | tool, konteks, format hasil, alokasi reasoning, verifikasi | **Kuat** — eksperimen terkontrol di atas |
+| **Loop** | orkestrasi subagent, memori, disiplin planning (Osmani, Juni 2026) | Sedang — esai + kesaksian praktisi |
+| **Graph** | alur kerja sebagai graph eksplisit; "siklus adalah fitur" | **Lemah** — sebatas post viral |
+
+**Catatan kritis (kenapa taksonomi ini tidak ditelan bulat-bulat):**
+- Bukti terdistribusi sangat timpang. Judul tulisan sumbernya sendiri adalah "Improving Deep Agents
+  with **Harness** Engineering" — studi kasusnya memvalidasi satu dari tiga lapis, bukan taksonominya.
+- Lapisnya tumpang tindih (verifikasi dan memori muncul di lebih dari satu lapis). Yang lapisnya
+  berbagi komponen itu diagram Venn, bukan tangga.
+- Klaim "top 30 → top 5" adalah gerakan peringkat, fungsi kepadatan leaderboard. Angka persennya
+  yang jujur.
+- `n=1`: satu benchmark, satu model, satu stack. Arahnya kredibel, besarannya tidak bisa dipinjam.
+  Untuk ElosAgent yang multi-provider OpenAI-compatible, semantik reasoning tiap provider berbeda —
+  makanya angka sendiri (§7 #4, eval harness) lebih berharga daripada angka orang lain.
+- Taksonominya juga **tidak punya lapis untuk belajar**, padahal `learning.ts` + memory vault sudah
+  ada di sini. Kerangka rapi tiga kotak tidak boleh menghapus sesuatu yang sudah jalan.
+
+**Konvergensi yang paling kuat lintas praktisi:** blok yang belum selesai adalah **verifikasi
+independen** — checker yang bukan pembuatnya, dan yang boleh bilang tidak.
+
+**Yang diambil untuk ElosAgent (lihat `DECISIONS.md` 2026-08-02):**
+1. Urutan bangun **harness → loop**, dan verifikasi termurah lebih dulu: cek deterministik project
+   (nol token) sebelum verifier LLM (mahal). → **M19, selesai.**
+2. Belanjakan reasoning di sambungan, bukan di tengah — digeneralisasi jadi menukar **model** per
+   fase, bukan cuma effort, karena selisih harga antar-model jauh lebih besar. → §7 #3.
+3. Ukur sendiri sebelum percaya. → §7 #4.
+4. Beli blok yang boleh bilang tidak. → §7 #5.
+5. Lapis graph: **tidak dibangun** (lihat DECISIONS untuk alasannya).
+
+**Yang tetap berlaku:** tidak satu pun dari ini menggantikan prompt & context engineering. Prompt
+lemah di dalam harness bagus tetap prompt lemah.

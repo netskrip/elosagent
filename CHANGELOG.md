@@ -4,6 +4,112 @@
 
 ---
 
+## M20 — Provider failure policy — 2026-08-02
+
+### Added
+- `backend/src/llmerror.ts`: provider failures are now **classified before they are retried**.
+  HTTP 429 is the reason this exists — it means "slow down" (waiting works) and it also means
+  "your account is out of credit" (waiting is pointless). The old policy retried both four times
+  and then printed the raw provider string. The status code narrows a failure down; the provider's
+  error code and message decide. Thirteen kinds, each with its own attempt budget: `quota`, `auth`,
+  `permission`, `not_found`, `context_length` and `bad_request` get **zero** retries; `rate_limit`,
+  `overloaded`, `network`, `timeout`, `transient` and `unknown` get a schedule matched to the cause.
+- `Retry-After` is honoured — seconds, milliseconds, HTTP dates, and OpenAI's `6m0s` duration
+  strings — but only **upward**: a provider asking for less than our back-off does not get to keep
+  us hammering a throttled endpoint. Waits are capped at 45s each and 75s total per call, and a
+  wait we cannot afford is *reported* ("the provider wants 6 minutes"), never silently truncated.
+- Network failures are retried at all. They arrive with **no HTTP status**, so the previous
+  status-code policy dropped them instantly — which is the single most common failure for a
+  locally hosted model whose server went away. `ECONNRESET`, `ECONNREFUSED`, `ENOTFOUND`, undici
+  codes hidden on `err.cause`, and bare `fetch failed` are now transient.
+- Retries are **visible**: a `[Provider]` notification names the cause, the wait, and the attempt
+  number ("Rate limited (429) — retrying in 30s (their requested wait), attempt 2 of 4"). A 30
+  second silent wait is indistinguishable from a hang.
+- Failures end in a `ProviderFailure` carrying the classification, so callers can react to the
+  cause and the user reads an instruction instead of a status code — "the account is out of credit
+  or has hit its billing limit; waiting will not fix this — top up, or switch to one of your 2 other
+  providers in Settings" rather than `429 insufficient_quota`.
+- **Context overflow now self-heals.** A prompt the provider rejects as too long triggers one forced
+  compaction and a single retry, instead of losing the turn. Our own token budget evidently
+  disagreed with the provider's, and the provider is the one holding the veto.
+- `backend/test/llmerror.test.ts` (52 tests) and a rewritten `backend/test/retry.test.ts`: the real
+  message shapes from OpenAI, Anthropic, OpenRouter, DeepSeek and local servers; every header
+  format; the full back-off decision table; budget and cap enforcement; and that no advice string
+  is ever empty, unactionable, or missing its punctuation.
+
+### Fixed
+- **Two retry policies were running at once.** `provider.ts` never set `maxRetries`, so the OpenAI
+  SDK was independently retrying 408/409/429/5xx twice underneath our own loop: up to 12 HTTP
+  requests per call, an elapsed time bearing no relation to the back-off we documented, and the SDK
+  quietly retrying billing failures we would rather fail fast on. The SDK's retries are now off
+  (`maxRetries: 0`) and the policy lives in one place.
+- A 403 caused by an edge WAF and a 403 caused by a permission wall are no longer treated
+  identically. The body distinguishes them; only the first is retried.
+
+### Changed
+- `RETRYABLE_STATUS`, `MAX_RETRIES` and `computeRetryDelay` are gone from `agent.ts`, replaced by
+  the classified policy. The old 0.5s/1s/2s schedule was too impatient for a rate limit and too
+  eager for a fatal error; both are now decided per kind. Abort behaviour is unchanged, and its
+  tests were kept verbatim.
+- Total worst case for a failing call is now bounded at ~75s of waiting, and typically 0s for the
+  failures a user actually hits, because those are the fatal ones.
+
+---
+
+## M19 — Verify Gate (harness layer) — 2026-08-02
+
+### Added
+- `backend/src/verify.ts`: the project's own checks now hold a veto over "done". When a turn has
+  edited files and the model stops asking for tools, the workspace's test / build / typecheck
+  scripts run automatically. Green finishes the turn; red goes back to the model as a repair task.
+  The checks cost **zero LLM tokens** — a compiler that refuses is a cheaper reviewer than a second
+  model call, and it does not get tired or agreeable.
+- Detection only ever runs scripts the project already defines (`typecheck` → `test` → `build`,
+  cheapest failure first). `npx tsc --noEmit` is used as a typecheck fallback only when a
+  `tsconfig.json` exists *and* no build script would already run it. A workspace can override
+  everything through `.webide/verify.json` (`enabled`, `checks[]`, `maxAttempts`), and
+  `ELOS_VERIFY=off` disables the gate for a whole run.
+- Bounded repair loop. Failures come back trimmed to ~2KB, capped at 3 attempts by default,
+  and — the rule that actually saves money — **aborted early when a repair changes nothing**:
+  `errorSignature()` normalises away durations, timestamps, paths, hex ids and ports, so two
+  runs that fail the same way fingerprint identically and the loop stops instead of paying
+  three times to learn the same thing.
+- Output shaping before anything reaches a provider: passing lines dropped, repeated lines
+  collapsed, 60/40 head-tail window so both the first error and the summary survive, and
+  credential redaction (`ghp_`, `github_pat_`, `sk-`, `xox*`, AKIA/ASIA, JWTs, `Bearer`,
+  `*token|secret|password|api_key = value`). Test output echoes fixtures and env dumps, and a
+  failing auth test is exactly the case that prints a real token — §6 says that must never reach
+  a log or a prompt, and this payload leaves the machine.
+- `backend/test/verify.test.ts` (33 tests): script detection and its refusals, config merge and
+  clamping, every redaction pattern, trimming budget and noise removal, signature stability vs.
+  discrimination, the full repair decision table, feedback rendering, and the runner with an
+  injected `exec` (fail-fast ordering, timeout recording, and the rule that an empty check list
+  is **not** a pass — a gate with nothing to run must never launder an unverified change).
+- `frontend/src/lib/notifications.ts` + `backend/test/notifications.test.ts` (11 tests): the gate is
+  **visible in chat**. It streams `[Verify] Verifying (typecheck → test → build)…` when it starts and
+  a one-line verdict when it ends, rendered as a compact log line with a 🧪 badge next to the
+  existing checkpoint / harness lines. Full command output stays out of the transcript — it goes to
+  the model, not the user; the user gets the verdict and, when the gate stays red, the warning
+  banner on the final message plus the M18 Restore button.
+
+
+### Fixed
+- New notification types no longer leak into the transcript as raw `[Verify] …` text. The renderer
+  matched a hand-written list of eight types duplicated across two regexes in `ChatPanel.tsx`, so a
+  type added on the backend was silently unrecognised. The parser now derives its pattern from the
+  declared type list and lives in a testable module, with a drift guard asserting every declared
+  type is recognised and has an icon.
+
+### Changed
+- `backend/src/agent.ts`: gate wired into `runAgent` at the point where the model stops calling
+  tools. Only turns that produced a successful `write_file` / `edit_file` are gated, so questions
+  and exploration stay free. Failures are pushed as a `system` message — the harness speaking, not
+  something the model chose to run. Remote (GitHub) workspaces are skipped: no local filesystem.
+- System prompt: the old "Verification Loop (MANDATORY)" section asked the model to verify itself
+  and hoped. It is now split — a factual description of the automatic gate (including an explicit
+  ban on deleting or weakening tests to make it pass), plus the original guidance demoted to
+  advice for while the model works.
+
 ## Abort Back-off & Push-File Collection Coverage — 2026-08-02
 
 ### Added

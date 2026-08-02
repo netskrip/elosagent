@@ -31,6 +31,13 @@ function makeClient(baseURL: string, apiKey: string): OpenAI {
     apiKey,
     dangerouslyAllowBrowser: false,
     defaultHeaders: NEUTRAL_HEADERS,
+    // The SDK retries 408/409/429/5xx twice by default. ElosAgent runs its own
+    // classified retry policy (see llmerror.ts), and two schedules stacked
+    // multiply: 4 of our attempts x 3 SDK tries = up to 12 requests, with the
+    // real elapsed time bearing no relation to the back-off we advertise — and
+    // with the SDK silently retrying billing failures we would rather fail fast.
+    // One policy, in one place.
+    maxRetries: 0,
   });
 }
 
