@@ -4,6 +4,20 @@
 
 ---
 
+## Secret Scanner Test Hardening — 2026-08-02
+
+### Added
+- `backend/test/secrets.test.ts`: 7 synthetic-fixture Node tests covering every advertised content and filename pattern, quoted/nested/CRLF/minified inputs, placeholder suppression, binary and ignored-directory skipping, symlink scope containment, redaction, grouping, and conservative `.gitignore` inference.
+
+### Fixed
+- `backend/src/secrets.ts`: scans `.env` files instead of silently ignoring them, skips symbolic links so a scan cannot leave its requested folder, suppresses only well-known template placeholders, and returns no generated `.gitignore` for an empty/unrecognised folder.
+
+### Verified
+- `npm test`: 29/29 passed (22 existing + 7 secret-scanner tests).
+- `npm run build`: backend TypeScript and frontend TypeScript/Vite production build passed.
+
+---
+
 ## Security: Bootstrap & Origin Trust + CI — 2026-08-02
 
 ### Added

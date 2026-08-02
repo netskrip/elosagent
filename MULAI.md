@@ -131,7 +131,7 @@ elosagent/
 
 **Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI.
 
-**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (22/22: 5 lama + 17 security), `npm run build` ✅. CI GitHub Actions sudah ada (`.github/workflows/ci.yml`, Node 20.x/22.x). **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (29/29: 5 lama + 17 security + 7 secret scanner), `npm run build` ✅. CI GitHub Actions sudah ada (`.github/workflows/ci.yml`, Node 20.x/22.x). **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
 
 **Highlight fitur:**
 - **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
@@ -253,3 +253,4 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 - **v8 (2026-08-02):** GitHub Phase 4 backend (Device Flow + LFS attributes). Build repair: modul hilang dipulihkan, kebocoran token diperbaiki, conversation repair diperbaiki, LFS read-only benar. Tes 5/5 + build hijau.
 - **v9 (2026-08-02):** `HANDOFF.md` digabung ke sini. **MULAI.md sekarang satu-satunya file yang wajib dibaca saat memulai sesi baru.**
 - **v10 (2026-08-02):** Redesign bootstrap & origin trust (`backend/src/security.ts`, allow-list persis, gate 3 lapis, `strictPort`, timing-safe token) + CI GitHub Actions + `package-lock.json` di-commit (CI pakai `npm ci`). Tes 22/22, build hijau. §3 dirapikan agar sesuai isi repo sebenarnya, §5 & §6 ditulis ulang, §7 dinomori ulang.
+- **v11 (2026-08-02):** Tes scanner rahasia ditambah (pattern, redaksi, traversal/symlink, dan `.gitignore`); perbaikan scanner untuk `.env`, placeholder, dan scope symlink. Tes 29/29, build hijau.

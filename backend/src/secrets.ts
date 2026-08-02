@@ -1,4 +1,4 @@
-import { readdirSync, statSync, readFileSync } from 'fs';
+import { readdirSync, statSync, lstatSync, readFileSync } from 'fs';
 import { join, relative } from 'path';
 import ignore from 'ignore';
 
@@ -50,6 +50,12 @@ function isBinary(buf: Buffer): boolean {
 
 const MAX_FILE_SIZE = 2 * 1024 * 1024; // skip files > 2MB (unlikely secrets, avoids memory)
 
+// Values used in templates and setup guides are not credentials. Keep this narrow:
+// broad substring checks would create bypass-inducing noise for real values.
+function isObviousPlaceholder(value: string): boolean {
+  return /^(?:your[_-]?(?:api[_-]?)?key(?:[_-]?here)?|your[_-]?token|changeme|xxx+|<[^>]+>)$/i.test(value);
+}
+
 /**
  * Walk a folder recursively, respecting .gitignore (via the `ignore` lib),
  * and return all secret findings. Respects .gitignore negation / ** / anchoring.
@@ -70,7 +76,7 @@ export function scanSecrets(folder: string): SecretFinding[] {
   } catch { /* no .gitignore */ }
 
   // Always exclude heavy / sensitive dirs
-  ig.add(['node_modules/', '.git/', 'dist/', 'build/', '.next/', '.webide/', '.env']);
+  ig.add(['node_modules/', '.git/', 'dist/', 'build/', '.next/', '.webide/']);
 
   const walk = (dir: string) => {
     let entries: string[];
@@ -79,7 +85,12 @@ export function scanSecrets(folder: string): SecretFinding[] {
     for (const name of entries) {
       const full = join(dir, name);
       let stat: any;
-      try { stat = statSync(full); } catch { continue; }
+      try {
+        // Never follow links: a workspace can contain a link to an arbitrary
+        // location, and scanning it would both escape scope and leak its paths.
+        stat = lstatSync(full);
+      } catch { continue; }
+      if (stat.isSymbolicLink()) continue;
 
       const rel = relative(folder, full).replace(/\\/g, '/');
       if (ig.ignores(rel)) continue;
@@ -125,7 +136,7 @@ export function scanSecrets(folder: string): SecretFinding[] {
         const varLines = text.split('\n');
         for (let i = 0; i < varLines.length; i++) {
           const m = varLines[i].match(SECRET_VAR_RE);
-          if (m) {
+          if (m && !isObviousPlaceholder(m[2])) {
             const val = m[2];
             const sample = val.length > 12 ? val.slice(0, 4) + '…' + val.slice(-4) : '(redacted)';
             findings.push({
@@ -160,6 +171,14 @@ export function suggestGitignore(folder: string): { name: string; content: strin
   let names: string[] = [];
   try { names = readdirSync(folder); } catch { throw new Error('Cannot read project folder'); }
   const has = (name: string) => names.includes(name);
+  const hasEnvironmentFile = names.some(name => name === '.env' || name.startsWith('.env.'));
+  const hasProjectMarker = hasEnvironmentFile || [
+    'package.json', 'vite.config.ts', 'vite.config.js', 'coverage', 'vitest.config.ts',
+    'jest.config.js', 'tsconfig.json', 'requirements.txt', 'pyproject.toml', 'Pipfile',
+    'Cargo.toml', 'go.mod',
+  ].some(has);
+  if (!hasProjectMarker) return null;
+
   const lines = ['# Dependencies', 'node_modules/', '', '# Environment and local editor files', '.env', '.env.*', '!.env.example', '.webide/', '.DS_Store'];
   if (has('package.json') || has('vite.config.ts') || has('vite.config.js')) lines.push('', '# Build output', 'dist/', 'build/');
   if (has('coverage') || has('vitest.config.ts') || has('jest.config.js')) lines.push('', '# Test coverage', 'coverage/');
