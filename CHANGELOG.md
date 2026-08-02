@@ -4,6 +4,46 @@
 
 ---
 
+## M19 — Verify Gate (harness layer) — 2026-08-02
+
+### Added
+- `backend/src/verify.ts`: the project's own checks now hold a veto over "done". When a turn has
+  edited files and the model stops asking for tools, the workspace's test / build / typecheck
+  scripts run automatically. Green finishes the turn; red goes back to the model as a repair task.
+  The checks cost **zero LLM tokens** — a compiler that refuses is a cheaper reviewer than a second
+  model call, and it does not get tired or agreeable.
+- Detection only ever runs scripts the project already defines (`typecheck` → `test` → `build`,
+  cheapest failure first). `npx tsc --noEmit` is used as a typecheck fallback only when a
+  `tsconfig.json` exists *and* no build script would already run it. A workspace can override
+  everything through `.webide/verify.json` (`enabled`, `checks[]`, `maxAttempts`), and
+  `ELOS_VERIFY=off` disables the gate for a whole run.
+- Bounded repair loop. Failures come back trimmed to ~2KB, capped at 3 attempts by default,
+  and — the rule that actually saves money — **aborted early when a repair changes nothing**:
+  `errorSignature()` normalises away durations, timestamps, paths, hex ids and ports, so two
+  runs that fail the same way fingerprint identically and the loop stops instead of paying
+  three times to learn the same thing.
+- Output shaping before anything reaches a provider: passing lines dropped, repeated lines
+  collapsed, 60/40 head-tail window so both the first error and the summary survive, and
+  credential redaction (`ghp_`, `github_pat_`, `sk-`, `xox*`, AKIA/ASIA, JWTs, `Bearer`,
+  `*token|secret|password|api_key = value`). Test output echoes fixtures and env dumps, and a
+  failing auth test is exactly the case that prints a real token — §6 says that must never reach
+  a log or a prompt, and this payload leaves the machine.
+- `backend/test/verify.test.ts` (33 tests): script detection and its refusals, config merge and
+  clamping, every redaction pattern, trimming budget and noise removal, signature stability vs.
+  discrimination, the full repair decision table, feedback rendering, and the runner with an
+  injected `exec` (fail-fast ordering, timeout recording, and the rule that an empty check list
+  is **not** a pass — a gate with nothing to run must never launder an unverified change).
+
+### Changed
+- `backend/src/agent.ts`: gate wired into `runAgent` at the point where the model stops calling
+  tools. Only turns that produced a successful `write_file` / `edit_file` are gated, so questions
+  and exploration stay free. Failures are pushed as a `system` message — the harness speaking, not
+  something the model chose to run. Remote (GitHub) workspaces are skipped: no local filesystem.
+- System prompt: the old "Verification Loop (MANDATORY)" section asked the model to verify itself
+  and hoped. It is now split — a factual description of the automatic gate (including an explicit
+  ban on deleting or weakening tests to make it pass), plus the original guidance demoted to
+  advice for while the model works.
+
 ## Abort Back-off & Push-File Collection Coverage — 2026-08-02
 
 ### Added

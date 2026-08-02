@@ -4,6 +4,10 @@ import { runSubagent } from './subagent';
 import { buildSkillRegistry } from './skills';
 import { readActiveInstincts, readBestSkill } from './learning';
 import { createCheckpoint } from './checkpoint';
+import {
+  detectProfile, runChecks, decideRepair, formatRepairFeedback, formatVerifySummary,
+  type VerifyProfile,
+} from './verify';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
 
@@ -74,8 +78,21 @@ AUTOMATICALLY use \`save_memory\` when:
 
 AT SESSION START, use \`search_memory\` to recall relevant context from previous sessions. This helps you remember where you left off.
 
-## Verification Loop (MANDATORY — this is how you ensure quality)
-After EVERY file edit or write, you MUST verify your changes by running the appropriate command:
+## Verify Gate (AUTOMATIC — you cannot finish a turn while it is red)
+If this project defines test / build / typecheck scripts, they run AUTOMATICALLY after you
+edit files and stop replying. You do not call them and you cannot skip them. If they fail,
+the failures come back to you and you get a limited number of repair attempts before the
+turn is handed back to the user.
+
+Consequences you should plan around:
+- Finishing with broken code is not an option any more, so prefer small verifiable steps.
+- NEVER delete, skip or weaken a test, and never edit the check commands, to make the gate
+  pass. That is treated as a failure of the change, not a success.
+- You may still run the checks yourself while working — that is often faster than waiting
+  for the gate — but you no longer need a final "let me verify" step just to be safe.
+
+## Verification Loop (while you work)
+After a file edit or write, verifying early is still the cheapest way to catch a mistake:
 
 1. **Write/Edit** → make your changes
 2. **Verify immediately** → run build/typecheck/test:
@@ -579,6 +596,13 @@ export async function runAgent(
 
   let loopCount = 0;
   const MAX_LOOPS = 40;
+  // ── Verify gate state (M19) ────────────────────────
+  // Detected lazily: only a turn that actually edits files pays for detection.
+  let verifyProfile: VerifyProfile | null = null;
+  let verifyAttempts = 0;
+  let lastVerifySignature: string | null = null;
+  let mutatedThisTurn = false;
+  const verifyDisabled = /^(off|0|false|no)$/i.test(process.env.ELOS_VERIFY || '');
   let fullTextFallback = '';
   let compactedThisTurn = false; // compact at most once per user turn (avoid runaway)
   // Tool gating (P2): start with only core tools; the agent pulls in heavier
@@ -668,6 +692,53 @@ export async function runAgent(
 
       if (toolCalls.length === 0) {
         conversation.push({ role: 'assistant', content: fullText });
+
+        // ── Verify gate (M19) ─────────────────────────
+        // The model says it is done. Before we believe it, the project's own
+        // checks get a veto. Zero tokens when green; on red the model gets the
+        // trimmed failure and a bounded number of attempts to fix it.
+        // Only turns that actually touched files are gated — a question about
+        // the code should never trigger a test run.
+        if (workspacePath && !isRemote && mutatedThisTurn && !verifyDisabled) {
+          if (!verifyProfile) verifyProfile = detectProfile(workspacePath);
+
+          if (verifyProfile.enabled) {
+            events.onSystemNotification?.('verify', `Verifying (${verifyProfile.checks.map(c => c.id).join(' → ')})…`);
+            const run = runChecks(workspacePath, verifyProfile);
+            if (signal?.aborted) { events.onStopped?.(); return; }
+
+            const decision = decideRepair(run, lastVerifySignature, verifyAttempts, verifyProfile.maxAttempts);
+            lastVerifySignature = run.signature;
+            events.onSystemNotification?.('verify', formatVerifySummary(run));
+
+            if (decision.action === 'retry') {
+              verifyAttempts = decision.attempt;
+              // System role, not tool role: this is the harness speaking, and
+              // it must not look like something the model chose to run.
+              conversation.push({
+                role: 'system',
+                content: formatRepairFeedback(run, decision.attempt, verifyProfile.maxAttempts),
+              });
+              continue; // back into the loop — the model repairs, then we re-gate
+            }
+
+            if (decision.action === 'give_up') {
+              const why = decision.reason === 'no_progress'
+                ? 'the same failure repeated with no progress'
+                : `${verifyProfile.maxAttempts} repair attempts were used`;
+              events.onSystemNotification?.(
+                'verify',
+                `Stopped repairing — ${why}. The workspace is still red: restore a checkpoint or take it from here.`,
+              );
+              events.onDone(
+                `${fullText}\n\n⚠️ **Verify gate is red** — ${why}. ${formatVerifySummary(run)}\n` +
+                `Nothing was reverted; your checkpoint from the start of this turn is available under Restore.`,
+              );
+              return;
+            }
+          }
+        }
+
         events.onDone(fullText);
         return;
       }
@@ -727,6 +798,12 @@ export async function runAgent(
         toolResults.push(result);
         events.onToolResult(result.tool_use_id, result.content, !!result.is_error);
         globalToolCallCount++;
+
+        // A turn only faces the verify gate if it actually changed the code.
+        // Read-only turns (questions, exploration) stay free.
+        if ((tc.name === 'write_file' || tc.name === 'edit_file') && !result.is_error) {
+          mutatedThisTurn = true;
+        }
 
         // Track consecutive errors for self-correction
         if (tc.name === 'run_command' && result.is_error) {

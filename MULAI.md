@@ -14,7 +14,7 @@ Kalau kamu agent/AI yang baru masuk ke repo ini, urutannya:
 2. Pastikan baseline hijau dulu:
    ```sh
    npm install --ignore-scripts
-   npm test          # harus 134/134 lulus
+   npm test          # harus 167/167 lulus
    npm run build     # harus sukses
    ```
    Kalau salah satu gagal — **perbaiki itu dulu**, jangan tambah fitur.
@@ -52,7 +52,7 @@ Produknya bukan model AI-nya, tapi **harness** di sekelilingnya: streaming chat,
 ```sh
 npm install          # termasuk postinstall Playwright Chromium
 npm run dev          # frontend :3105, backend :7676
-npm test             # Node test runner via tsx — 134 tes fokus
+npm test             # Node test runner via tsx — 167 tes fokus
 npm run build
 ```
 
@@ -104,6 +104,7 @@ elosagent/
 │   ├── explore.ts    ← background codebase scan (zero LLM token)
 │   ├── repomap.ts    ← peta struktur repo untuk konteks agent
 │   ├── checkpoint.ts ← checkpoint & rollback perubahan file
+│   ├── verify.ts     ← verify gate: cek project sendiri jadi syarat "selesai" (M19)
 │   ├── learning.ts   ← instincts + pola koreksi user (P6)
 │   ├── skills.ts     ← skill/workflow yang di-lazy-load (P2)
 │   ├── subagent.ts   ← eksekusi sub-task terisolasi
@@ -132,9 +133,9 @@ elosagent/
 
 **Fase:** Stabilization. Semua fitur inti + GitHub Phase 1–4 backend selesai. Build & test hijau.
 
-**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial) → M18: Checkpoint UI + perbaikan blank-chat → **Tes abort back-off + pengumpulan file push (dan perbaikan symlink push)**.
+**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial) → M18: Checkpoint UI + perbaikan blank-chat → Tes abort back-off + pengumpulan file push (dan perbaikan symlink push) → **M19: Verify Gate (lapis harness)**.
 
-**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (134/134: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state + 35 retry/abort + 28 push-file), `npm run build` ✅. Semua tes baru lolos mutation check (21/21 mutasi tertangkap). CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (167/167: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state + 35 retry/abort + 28 push-file + 33 verify gate), `npm run build` ✅. Semua tes baru lolos mutation check (21/21 mutasi tertangkap). CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
 
 **Highlight fitur:**
 - **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
@@ -145,6 +146,7 @@ elosagent/
 - **Diff view:** agent edit file → auto-switch ke Code tab, diff hijau `+` / merah `-`. **Reject benar-benar mengembalikan file** (agent sudah menulis ke disk sebelum diff tampil).
 - **Checkpoint UI (M18):** tombol ⟲ di header → daftar checkpoint (label, waktu, hash) + Restore dengan konfirmasi dua langkah. Snapshot otomatis sebelum tiap giliran agent; riwayat **append-only** jadi rollback pun bisa dibatalkan.
 - **Push local aman:** pengumpulan file menolak symlink yang keluar dari folder workspace (link ke `/etc` dulu ikut ter-upload), tidak pernah recurse ke symlink direktori (loop `sub/loop -> ..` dulu bikin stack habis), dan memangkas direktori yang di-ignore sebelum ditelusuri.
+- **Verify Gate (M19):** giliran yang mengedit file tidak bisa selesai sebelum cek milik project sendiri (`typecheck` → `test` → `build`) hijau. Cek dijalankan otomatis, **nol token LLM**; kalau merah, kegagalan dikirim balik ke model sudah dipangkas (~2KB, baris lolos dibuang, rahasia diredaksi) dengan maksimal 3 percobaan perbaikan — dan berhenti lebih awal begitu perbaikan tidak mengubah apa pun (sidik jari kegagalan sama dua kali). Override per-workspace di `.webide/verify.json`, matikan total dengan `ELOS_VERIFY=off`. Workspace GitHub dilewati (tidak ada filesystem lokal).
 - **Shell adaptif:** deteksi Git Bash di Windows → perintah Unix jalan langsung. Fallback mapping PowerShell + error hint.
 
 ---
@@ -194,7 +196,15 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 
 ## 7. Prioritas Kerja Berikutnya
 
-> **Update terbaru (2026-08-02):** prioritas #2 (perluas tes) berlanjut — sekarang **134 tes**.
+> **Update terbaru (2026-08-02, M19):** arah produk dipertegas — ElosAgent adalah **harness yang
+> membuat model murah berperilaku seperti model mahal**, dan bisa membuktikannya (lihat
+> `DECISIONS.md` 2026-08-02 dan `RESEARCH.md` R12). Konsekuensinya prioritas di bawah ditambah tiga
+> item baru (#3 routing per-fase, #4 eval harness, #5 verifier independen) dengan urutan yang
+> disengaja: **yang paling murah dulu**. Verify Gate (item pertama dari arah ini) sudah **selesai**
+> sesi ini — 167 tes. Yang sengaja **tidak** dibangun: lapis graph/DAG orchestrator; buktinya paling
+> lemah dan paling tidak relevan untuk IDE lokal satu pengguna, di mana manusia adalah control flow.
+>
+> **Update sebelumnya (2026-08-02):** prioritas #2 (perluas tes) berlanjut — sekarang **134 tes**.
 > Sesi ini menutup abort back-off dan pengumpulan file push, dan menemukan tiga bug nyata di
 > jalur push (symlink keluar workspace ikut ter-upload, loop symlink bikin stack habis,
 > `node_modules` ditelusuri penuh). Item "checkpoint belum punya UI" sudah **selesai**.
@@ -215,9 +225,27 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
    biner vs teks, plafon 100MB, symlink).
    ⚠ Tes integrasi HTTP butuh backend hidup; `node-pty` perlu native build, jadi di environment
    agent (`--ignore-scripts`) ini biasanya **tidak bisa dijalankan** — lihat §7.5 no. 3.
-3. **Sandbox / permission model nyata** untuk shell & file tool di host.
-4. **Handling file besar/binary** dan transfer objek Git LFS sungguhan — hanya kalau memang masuk scope produk.
-5. **Pecah modul besar** — `backend/src/index.ts`, `agent.ts`, `frontend/src/App.tsx` masih terlalu besar.
+3. **Routing per-fase (`PLAN` / `EXECUTE` / `VERIFY`)** — generalisasi "reasoning sandwich" (R12)
+   yang cocok untuk IDE multi-provider: bukan cuma menukar reasoning effort, tapi menukar
+   **model**-nya. Model kuat di PLAN dan VERIFY (sedikit token, leverage tinggi), model murah/lokal
+   di EXECUTE (mayoritas token, leverage rendah — rencananya sudah jadi, dan Verify Gate yang
+   menangkap kesalahannya). Mapper murni `(phase, providerCaps) → requestParams` dengan pola
+   `security.ts`; probe kapabilitas + strip-and-retry sekali kalau provider menolak field
+   `reasoning`. Tampilkan biaya per fase di Tools panel. Selisih harga antar-model jauh lebih besar
+   daripada antar-effort, jadi ini penghematan token terbesar yang tersedia.
+4. **Eval harness** — 10–20 tugas nyata dengan cek deterministik, runner yang mencatat pass rate +
+   token + jumlah giliran ke `.webide/evals/`. Metrik utamanya adalah klaim produk itu sendiri:
+   *model murah + harness penuh* vs *model frontier telanjang*. Tanpa ini, item #3 dan #5 cuma
+   tebakan; dengan ini tiap perubahan harness bisa diukur pada kode sendiri, bukan pada benchmark
+   orang lain.
+5. **Verifier LLM independen** — hanya untuk yang tidak bisa dilihat tes: apakah perubahan benar
+   sesuai permintaan, dan apakah ia curang (menghapus fitur/melemahkan assertion) supaya gate
+   hijau. Jalan **hanya setelah** Verify Gate hijau, konteks bersih lewat `subagent.ts`, input =
+   task + diff + output gate (bukan riwayat chat pembuatnya — independensi itu seluruh nilainya),
+   tool read-only dipaksa di level registry. Verdict tak terbaca = `fail`, tidak pernah `pass`.
+6. **Sandbox / permission model nyata** untuk shell & file tool di host.
+7. **Handling file besar/binary** dan transfer objek Git LFS sungguhan — hanya kalau memang masuk scope produk.
+8. **Pecah modul besar** — `backend/src/index.ts`, `agent.ts`, `frontend/src/App.tsx` masih terlalu besar.
 
 ### 7.5 Yang HARUS dikerjakan user (agent tidak bisa)
 
@@ -327,3 +355,13 @@ Jangan buang waktu/kredit mencoba ini sendiri — laporkan saja ke user kalau be
   penuh karena pola `node_modules/` tidak cocok dengan path `node_modules` tanpa slash — kini
   direktori diuji dalam bentuk `dir/` dan dipangkas di depan. Koreksi §6 (klaim CI jalan padahal
   belum) dan urutan v12/v13 di §11.
+- **v16 (2026-08-02):** **M19 — Verify Gate.** Cek milik project sendiri (`typecheck`/`test`/`build`)
+  kini punya hak veto atas kata "selesai": dijalankan otomatis setelah giliran yang mengedit file,
+  nol token LLM, dan kalau merah kegagalannya dikirim balik ke model sudah dipangkas + diredaksi,
+  maksimal 3 percobaan, berhenti lebih awal kalau sidik jari kegagalan tidak berubah. Bagian
+  keputusan seluruhnya fungsi murni (pola `security.ts`); satu-satunya bagian tak-murni adalah
+  `runChecks()` dengan `exec` yang bisa diinjeksi. Prompt "Verification Loop (MANDATORY)" yang lama
+  hanya *meminta* model memverifikasi diri — sekarang jadi struktural, dan prompt-nya diturunkan
+  jadi saran kerja + larangan eksplisit menghapus/melemahkan tes. Tes 167/167, build hijau.
+  §7 ditambah tiga item (routing per-fase, eval harness, verifier independen) mengikuti arah baru
+  di `DECISIONS.md`; graph/DAG orchestrator secara sadar **tidak** dibangun.

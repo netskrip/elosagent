@@ -548,3 +548,69 @@
 2. **Directive "MUST update_context" tak reliable** — model sering ABAIKAN, jawab ke user tapi tak simpan brief → enrichment hilang. Untuk project besar malah OVER-EXPLORE (17 tool, timeout) sebelum simpan. → FIX (keputusan jujur): **jangan andalkan agent menyimpan.** Starter brief (gratis, kini lengkap) = fondasi cukup. Directive dilonggarkan: "brief sudah cukup, explore secukupnya, update_context OPSIONAL". Tak berjanji sesuatu yang model langgar.
 
 **Pelajaran:** directive keras ("MUST") ke model tak menjamin kepatuhan. Lebih baik desain yang **tak bergantung kepatuhan** (starter brief deterministik) + hint lembut. Dogfooding project nyata (monorepo besar) ungkap ini; test project kecil sintetis tidak.
+
+---
+
+## 2026-08-02 — Arah Produk: Harness yang Bikin Model Murah Jadi Pintar (+ Verify Gate)
+
+**Konteks:** Dua tujuan user digabung jadi satu: *hemat token* dan *model apa pun bisa jadi pintar*.
+Itu sebenarnya tujuan yang sama, dan sudah jadi kalimat pembuka §1 dokumen ini sejak awal —
+"produknya bukan model AI-nya, tapi **harness** di sekelilingnya". Yang kurang cuma urutan kerja
+dan bukti. Riset lapangan (R12) memberi keduanya: eksperimen terkontrol yang menaikkan Terminal-Bench
+2.0 dari 52.8% ke 66.5% **dengan model dikunci** — seluruh kenaikan datang dari rekayasa di sekitar
+model.
+
+**Opsi yang dipertimbangkan:**
+1. **Verifier LLM independen dulu** — agent kedua mereview pekerjaan agent pertama.
+2. **Lapis graph/DAG orchestrator** — bikin alur kerja jadi graph eksplisit.
+3. **Verify gate deterministik dulu** — cek milik project sendiri jadi syarat "selesai".
+
+**Keputusan:** Opsi 3 lebih dulu, lalu routing per-fase, lalu eval harness, baru verifier LLM.
+Graph orchestrator **tidak** dibangun.
+
+**Alasan:**
+- **Yang paling murah harus dulu.** Verifier LLM adalah bentuk verifikasi paling mahal yang bisa
+  dibeli: satu panggilan model tambahan tiap giliran. `npm test` dan `tsc` sudah dimiliki project,
+  menangkap mayoritas kesalahan model lemah, dan harganya **nol token**. Membeli yang mahal sebelum
+  memakai yang gratis itu urutan terbalik.
+- **Mode gagal model murah bukan "tidak bisa coding", tapi "percaya diri mengirim kode rusak".**
+  Compiler yang menolak memperbaiki tepat mode gagal itu. Di situlah "model apa pun jadi pintar"
+  benar-benar terjadi — harness menguatkan kompetensi, dan gate ini menaikkan lantainya.
+- **Ini persis pelajaran keputusan M17 sebelumnya**, yang sudah dicatat di dokumen ini: *directive
+  keras "MUST" ke model tak menjamin kepatuhan; lebih baik desain yang tak bergantung kepatuhan.*
+  Prompt lama sudah punya bagian "Verification Loop (MANDATORY)" — dan tetap saja model bisa
+  berhenti sambil meninggalkan build merah, karena prompt cuma **meminta**. Gate ini memindahkan
+  aturan yang sama dari permintaan jadi struktur.
+- **Graph ditolak** karena buktinya paling lemah dari tiga lapis yang beredar (satu post viral, bukan
+  eksperimen), dan paling tidak relevan untuk IDE lokal satu pengguna — di sini manusia *adalah*
+  control flow-nya. Membangunnya akan memakan anggaran yang dibutuhkan tiga item lain.
+
+**Implementasi (`backend/src/verify.ts`, dipanggil dari `runAgent`):**
+- Deteksi profil hanya dari script yang **sudah** didefinisikan project (`typecheck` → `test` →
+  `build`, gagal termurah dulu). Tidak pernah mengarang perintah — gate yang menjalankan sesuatu
+  yang tidak disetujui user adalah gate yang akan dimatikan user.
+- Hanya giliran yang benar-benar mengubah file yang kena gate. Pertanyaan dan eksplorasi tetap gratis.
+- Umpan balik kegagalan dipangkas ke ~2KB (baris lolos dibuang, baris berulang diringkas, jendela
+  head 60% / tail 40% supaya error pertama **dan** ringkasan sama-sama selamat) lalu diredaksi.
+- **Aturan tanpa-kemajuan:** sidik jari kegagalan dinormalisasi (durasi, timestamp, path, hex, port
+  dibuang) — kalau dua percobaan gagal dengan sidik jari sama, loop berhenti saat itu juga. Model
+  sedang berputar, bukan konvergen, dan percobaan ketiga membeli pelajaran yang sama.
+- Semua keputusan = fungsi murni yang diuji (pola `security.ts`); satu-satunya bagian tak murni
+  `runChecks()` dengan `exec` injectable. 33 tes, tanpa workspace nyata, tanpa shell.
+
+**Konsekuensi:**
++ Selesai-dengan-kode-rusak berhenti jadi kemungkinan pada project yang punya cek.
++ Nol token saat hijau; token hanya keluar saat gagal sungguhan, pada payload kecil, dengan plafon.
++ Menutup sebagian celah prioritas "sandbox/permission model" (§7 #6) dengan biaya jauh lebih murah:
+  checker yang boleh bilang tidak adalah pengganti parsial untuk isolasi.
+- Giliran yang mengedit file jadi lebih lambat (harus menunggu tes project).
+  Mitigasi: fail-fast, timeout per cek, `.webide/verify.json`, dan `ELOS_VERIFY=off`.
+- Project tanpa script cek tidak dapat manfaat apa pun. Sengaja: profil kosong dilaporkan
+  `enabled: false`, dan `runChecks` pada daftar kosong **bukan** hijau — supaya perubahan yang tak
+  terverifikasi tidak pernah tercuci jadi terverifikasi.
+- Model masih bisa curang dengan menghapus/melemahkan tes agar hijau. Prompt melarangnya eksplisit,
+  tapi larangan prompt persis hal yang keputusan ini bilang tidak bisa diandalkan — penutup
+  sesungguhnya adalah verifier independen (§7 #5), yang justru jadi murah karena hanya jalan
+  **setelah** gate gratis ini hijau.
+
+**Backend files: 15** (+verify).
