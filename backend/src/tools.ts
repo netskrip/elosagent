@@ -1,7 +1,8 @@
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync, readdirSync, statSync, readFileSync } from 'fs';
 import { join, relative, dirname } from 'path';
-import { execSync } from 'child_process';
+import { execSync, execFileSync } from 'child_process';
+import { mkdirSync, writeFileSync, openSync, closeSync, unlinkSync } from 'fs';
 import { homedir } from 'os';
 import OpenAI from 'openai';
 
@@ -100,6 +101,22 @@ export const toolDefinitions: ToolDefinition[] = [
           max_lines: { type: 'number', description: 'Optional: max lines to return (default 200)' },
         },
         required: ['id'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'run_script',
+      description: 'Run a self-contained JavaScript (ESM) script in the workspace and get back what it prints. Use this INSTEAD of a long chain of individual tool calls whenever you need to inspect or transform MANY files at once — scanning a tree, collecting stats, applying a mechanical edit across dozens of files, joining data from several places. One call replaces N round trips, and the intermediate data never enters the conversation: only what you print comes back. Top-level await, fetch and all Node builtins (fs, path, os, child_process) are available; cwd is the workspace root. Cross-platform, so prefer it over shell pipelines, which behave differently on Windows. For one quick command, use run_command instead.',
+      parameters: {
+        type: 'object',
+        properties: {
+          code: { type: 'string', description: 'JavaScript (ESM) source. console.log your findings — print a SUMMARY, never a raw dump of everything you read.' },
+          timeout: { type: 'number', description: 'Milliseconds before the script is killed (default 60000, max 300000)' },
+          confirmed: { type: 'boolean', description: 'Set true only after the USER approved a script flagged as destructive' },
+        },
+        required: ['code'],
       },
     },
   },
@@ -568,58 +585,49 @@ export const toolDefinitions: ToolDefinition[] = [
   },
 ];
 
-// ── Tool gating (token-efficient, lazy tool groups) ──
-// Sending all 30 tool defs every turn costs ~3.3k tokens. Most turns only need
-// file+shell tools. We keep a small CORE always-on and load heavier groups on
-// demand via `enable_tools`. This is lazy-load (P2) applied to tools, mirroring
-// how skills are lazy-loaded (M8).
+// ── Tool schema stability (P2 revised — KV-cache first) ──
+// The provider caches a prefix of each request, and the tool schema sits in
+// that prefix, BEFORE the conversation. So any change to the schema array
+// invalidates not just the schema but everything after it — the entire
+// transcript gets re-priced at full rate on the very next call.
+//
+// The previous design gated tools into lazy groups and grew the array via
+// `enable_tools`. It saved ~3.3k tokens per turn, but those were *cache-hit*
+// tokens (~10% cost), while a single unlock re-priced the whole prompt at
+// 100%. On a 30k-token conversation that trade loses by more than an order of
+// magnitude — and it burned an extra round trip per unlock on top.
+//
+// So the schema is now FIXED and COMPLETE: every tool, every turn, in a stable
+// order. ~5k tokens that stay warm for the entire session. Lazy loading is
+// still the right instinct for *content* (skills, memories, file bodies) —
+// just not for the cached prefix.
+//
+// Groups below are retained as documentation/UI metadata only. They no longer
+// affect what the model can call.
 export const TOOL_GROUPS: Record<string, string[]> = {
-  core: ['read_file', 'read_block', 'write_file', 'edit_file', 'glob', 'grep', 'run_command', 'list_dir', 'load_skill', 'start_server', 'check_server', 'stop_server', 'checkpoint', 'rollback', 'list_checkpoints'],
+  core: ['read_file', 'read_block', 'write_file', 'edit_file', 'glob', 'grep', 'run_command', 'run_script', 'list_dir', 'load_skill', 'start_server', 'check_server', 'stop_server', 'checkpoint', 'rollback', 'list_checkpoints'],
   memory: ['save_memory', 'search_memory', 'read_memory'],
   browser: ['browser_open', 'browser_find', 'browser_click', 'browser_type', 'browser_console', 'browser_network', 'browser_cookies', 'browser_get_text', 'browser_eval', 'browser_close'],
   repomap: ['repo_map', 'blast_radius'],
   learning: ['record_correction', 'analyze_learning', 'propose_instinct', 'retire_instinct', 'consolidate_instincts', 'update_context'],
   agents: ['spawn_subagent'],
 };
-const LAZY_GROUPS = ['memory', 'browser', 'repomap', 'learning', 'agents'];
+// The complete tool schema, frozen so it cannot be mutated mid-session.
+// This exact array is sent on every LLM call.
+export const ALL_TOOL_DEFINITIONS: readonly ToolDefinition[] = Object.freeze([...toolDefinitions]);
 
-// The meta-tool that lets the agent pull in a group when a task needs it.
-const enableToolsDef: ToolDefinition = {
-  type: 'function',
-  function: {
-    name: 'enable_tools',
-    description: `Enable a group of tools you don't have yet. Groups: memory (persist/recall context), browser (test running web apps), repomap (structural map + blast_radius for large codebases), learning (record corrections, propose instincts), agents (spawn_subagent for isolated exploration). Call this FIRST when a task needs those capabilities, then use the tools.`,
-    parameters: {
-      type: 'object',
-      properties: { group: { type: 'string', description: `One of: ${LAZY_GROUPS.join(', ')}` } },
-      required: ['group'],
-    },
-  },
-};
-
-const defByName = new Map(toolDefinitions.map((d) => [d.function.name, d]));
-
-/** Build the tool list for a turn: core + enable_tools + any enabled groups. */
-export function getActiveToolDefinitions(enabledGroups: Set<string>): ToolDefinition[] {
-  const names = new Set<string>(TOOL_GROUPS.core);
-  for (const g of enabledGroups) for (const n of (TOOL_GROUPS[g] || [])) names.add(n);
-  const out: ToolDefinition[] = [];
-  for (const d of toolDefinitions) if (names.has(d.function.name)) out.push(d);
-  out.push(enableToolsDef); // always offer the group loader
-  return out;
+/** The fixed tool schema for every call. Takes no arguments — that is the point. */
+export function getToolDefinitions(): ToolDefinition[] {
+  return ALL_TOOL_DEFINITIONS as ToolDefinition[];
 }
 
-/** A one-line hint for the runtime tail listing lazy groups still available. */
-export function toolGroupsHint(enabledGroups: Set<string>): string {
-  const available = LAZY_GROUPS.filter((g) => !enabledGroups.has(g));
-  if (available.length === 0) return '';
-  return `[Tool groups available on demand via enable_tools: ${available.join(', ')}]`;
-}
-
-/** Resolve which group a tool name belongs to (for auto-enable). */
-export function groupForTool(name: string): string | null {
-  for (const [g, names] of Object.entries(TOOL_GROUPS)) if (names.includes(name)) return g;
-  return null;
+/**
+ * Fingerprint of the tool schema, used by the agent loop's cache-integrity
+ * guard. If this ever changes within a session, the cached prefix has been
+ * invalidated and someone has reintroduced a regression worth shouting about.
+ */
+export function toolSchemaFingerprint(): string {
+  return `${ALL_TOOL_DEFINITIONS.length}:${ALL_TOOL_DEFINITIONS.map((d) => d.function.name).join(',')}`;
 }
 
 // ── Executor ────────────────────────────────────────
@@ -732,6 +740,7 @@ async function executeToolRaw(
       case 'glob':         return execGlob(workspacePath, id, input);
       case 'grep':         return execGrep(workspacePath, id, input);
       case 'run_command':  return execRunCommand(workspacePath, id, input);
+      case 'run_script':   return execRunScript(workspacePath, id, input);
       case 'checkpoint':       return execCheckpoint(workspacePath, id, input);
       case 'rollback':         return execRollback(workspacePath, id, input);
       case 'list_checkpoints': return execListCheckpoints(workspacePath, id);
@@ -1153,6 +1162,120 @@ const DANGEROUS_PATTERNS: { re: RegExp; why: string }[] = [
 function dangerReason(command: string): string | null {
   for (const p of DANGEROUS_PATTERNS) if (p.re.test(command)) return p.why;
   return null;
+}
+
+// Scripts are kept for post-mortem, but a long session shouldn't leave
+// hundreds behind. Keep the most recent ones and drop the rest.
+const MAX_KEPT_SCRIPTS = 50;
+function pruneScripts(dir: string): void {
+  try {
+    const files = readdirSync(dir)
+      .filter((f) => f.endsWith('.mjs'))
+      .map((f) => ({ f, t: statSync(join(dir, f)).mtimeMs }))
+      .sort((a, b) => b.t - a.t);
+    for (const { f } of files.slice(MAX_KEPT_SCRIPTS)) {
+      try { unlinkSync(join(dir, f)); } catch { /* ignore */ }
+    }
+  } catch { /* best effort */ }
+}
+
+// run_script (P5): one script instead of N tool calls. Everything the script
+// reads — file bodies, parsed output, intermediate arrays — stays inside the
+// child process. Only what it prints reaches the conversation, and even that
+// goes through the block store. Node is guaranteed present (the backend runs
+// on it); tsx is only a devDependency, so scripts are plain ESM JavaScript.
+async function execRunScript(ws: string, id: string, input: Record<string, unknown>): Promise<ToolResult> {
+  const code = String(input.code ?? '');
+  if (!code.trim()) return { tool_use_id: id, content: 'Error: `code` is empty.', is_error: true };
+
+  const timeout = Math.min(Math.max(Number(input.timeout) || 60000, 1000), 300000);
+
+  // A script is just another route to the shell, so it gets the same
+  // destructive-action gate as run_command. It must not become a way around it.
+  const danger = dangerReason(code);
+  if (danger && input.confirmed !== true) {
+    return {
+      tool_use_id: id,
+      content: `BLOCKED — this script looks destructive (${danger}).\n` +
+        `Do NOT run it silently. Explain to the USER what it does and why, and only retry with "confirmed": true after they clearly approve.`,
+      is_error: true,
+    };
+  }
+
+  const base = ws || process.cwd();
+  const dir = join(base, '.webide', 'scripts');
+  const file = join(dir, `s_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.mjs`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, code, 'utf-8');
+    pruneScripts(dir);
+  } catch (e: any) {
+    return { tool_use_id: id, content: `Error: could not write the script file: ${e.message}`, is_error: true };
+  }
+
+  // Kept on disk (inside gitignored .webide/) rather than deleted — when a
+  // script fails, being able to point at the exact source beats guessing.
+  const where = relative(base, file) || file;
+
+  // Streams go to FILES, not pipes. Two reasons, both learned the hard way:
+  //   1. Node's writes to a pipe are async, so a script ending in
+  //      process.exit() loses whatever is still buffered — output vanishes
+  //      silently and non-deterministically. Writes to a file descriptor are
+  //      synchronous, so nothing is dropped.
+  //   2. No maxBuffer ceiling, and the child never scribbles on the server's
+  //      own console.
+  const outPath = `${file}.out`;
+  const errPath = `${file}.err`;
+  let fdOut = -1, fdErr = -1;
+  let failure: any = null;
+  try {
+    fdOut = openSync(outPath, 'w');
+    fdErr = openSync(errPath, 'w');
+    execFileSync(process.execPath, [file], {
+      cwd: base,
+      timeout,
+      windowsHide: true,
+      killSignal: 'SIGKILL',
+      stdio: ['ignore', fdOut, fdErr], // stdin closed: a script reading it fails fast instead of hanging
+    });
+  } catch (err: any) {
+    failure = err;
+  } finally {
+    try { if (fdOut >= 0) closeSync(fdOut); } catch { /* ignore */ }
+    try { if (fdErr >= 0) closeSync(fdErr); } catch { /* ignore */ }
+  }
+
+  const readSafe = (p: string) => { try { return readFileSync(p, 'utf-8'); } catch { return ''; } };
+  const stdout = readSafe(outPath);
+  const stderr = readSafe(errPath);
+  try { unlinkSync(outPath); } catch { /* ignore */ }
+  try { unlinkSync(errPath); } catch { /* ignore */ }
+
+  if (failure) {
+    if (failure.signal === 'SIGKILL' || failure.signal === 'SIGTERM' || /ETIMEDOUT|timed? ?out/i.test(failure.message || '')) {
+      const partial = stdout.trim() ? `\n\nOutput before it was killed:\n${stdout}` : '';
+      return {
+        tool_use_id: id,
+        content: `Script TIMED OUT after ${timeout}ms. Source kept at ${where}.\n` +
+          `Do NOT just retry — look for an unawaited promise, an infinite loop, or a process you started that never exits.${partial}`,
+        is_error: true,
+      };
+    }
+    const msg = (stdout + '\n' + stderr).trim() || failure.message;
+    return {
+      tool_use_id: id,
+      content: `Script failed (exit ${failure.status ?? '?'}). Source kept at ${where} — read it before rewriting from scratch.\n\n${msg}`,
+      is_error: true,
+    };
+  }
+
+  const combined = stderr.trim() ? `${stdout}\n[stderr]\n${stderr}` : stdout;
+  return {
+    tool_use_id: id,
+    content: combined.trim()
+      ? combined
+      : `(script ran fine but printed nothing — console.log the results you care about)\nSource: ${where}`,
+  };
 }
 
 async function execRunCommand(ws: string, id: string, input: Record<string, unknown>): Promise<ToolResult> {

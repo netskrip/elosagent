@@ -1,5 +1,5 @@
 import { getClient } from './provider';
-import { executeTool, ToolResult, getActiveToolDefinitions, toolGroupsHint, groupForTool, hasUnixShell } from './tools';
+import { executeTool, ToolResult, getToolDefinitions, toolSchemaFingerprint, hasUnixShell } from './tools';
 import { runSubagent } from './subagent';
 import { buildSkillRegistry } from './skills';
 import { readActiveInstincts, readBestSkill } from './learning';
@@ -128,15 +128,21 @@ When testing a web app: start the dev server with \`start_server\` (NOT run_comm
 ## Long-running processes (servers, watchers)
 NEVER run a server/watcher with \`run_command\` — it will hang the turn because the process never exits. Use \`start_server\` (tracked, returns immediately), \`check_server\` to read its logs, and \`stop_server\` when finished. To smoke-test an API, prefer a self-contained script that starts the server, makes requests, and calls server.close()/process.exit() itself — run that with \`run_command\`.
 
-## Tool groups (you start with core file/shell tools only)
-To save tokens, only core tools are loaded by default. If a task needs more, call
-\`enable_tools\` with the group first, then use them:
-- memory — persist/recall context across sessions
-- browser — test running web apps
-- repomap — structural map + blast_radius (large codebases)
-- learning — record corrections, propose instincts
-- agents — spawn_subagent for isolated exploration
-The runtime context lists which groups are still available.
+## Your tools
+Every tool is available to you at all times — there is nothing to unlock, so just
+call what you need. Alongside the core file/shell tools you have: memory
+(save/search/read_memory), browser (test running web apps), repomap + blast_radius
+(structure of large codebases), learning (record_correction, propose_instinct),
+and spawn_subagent for isolated exploration.
+
+## Prefer one script over many tool calls
+When a task means touching MANY files — surveying a tree, gathering stats, finding
+every call site, applying a mechanical change across dozens of files — write ONE
+\`run_script\` instead of a chain of read/grep calls. Ten reads is ten round trips
+and ten file bodies sitting in your context forever; a script reads all ten inside
+the child process and returns only the answer. Print a SUMMARY, not a raw dump.
+Reach for individual tools when you need to *understand* a specific file, and for a
+script when you need to *process* many.
 
 ## Skills (reusable workflows — load on demand)
 The runtime context may include an [Available Skills] registry listing skills by name + description.
@@ -201,6 +207,7 @@ function isParallelSafe(name: string): boolean {
 let globalToolCallCount = 0;
 let consecutiveErrors = 0;
 let sessionTokenTotal = 0; // running prompt+completion tokens this session
+let prefixFingerprint: string | null = null; // cache-integrity guard for the fixed tool schema
 const COMPACT_THRESHOLD = 40;
 const MAX_CONSECUTIVE_ERRORS = 3;
 
@@ -361,16 +368,10 @@ async function maybeCompact(
 // ── Runtime context tail (KV-cache friendly) ──────
 // Volatile, per-call info lives HERE — appended after the conversation so
 // the static prefix (system prompt + tool defs) is never invalidated.
-function buildRuntimeTail(workspacePath: string | null, isSessionStart: boolean, enabledGroups?: Set<string>, wantOnboard?: boolean): string {
+function buildRuntimeTail(workspacePath: string | null, isSessionStart: boolean, wantOnboard?: boolean): string {
   const lines: string[] = ['[Runtime Context]'];
   lines.push(`- Workspace: ${workspacePath || '(none)'}`);
   lines.push(`- Tool calls this session: ${globalToolCallCount}`);
-
-  // Tool gating (P2): tell the agent which heavier tool groups it can pull in.
-  if (enabledGroups) {
-    const hint = toolGroupsHint(enabledGroups);
-    if (hint) lines.push(`- ${hint}`);
-  }
 
   if (isSessionStart) {
     lines.push(
@@ -517,8 +518,14 @@ export async function runAgent(
   let compactedThisTurn = false; // compact at most once per user turn (avoid runaway)
   // Tool gating (P2): start with only core tools; the agent pulls in heavier
   // groups on demand via enable_tools. Persist across the session's turns.
-  const enabledGroups: Set<string> = (conversation as any).__enabledGroups || new Set<string>();
-  (conversation as any).__enabledGroups = enabledGroups;
+  // Cache-integrity guard (P2 revised): the tool schema is a fixed prefix. If
+  // it ever changes within a process, the provider cache is silently being
+  // thrown away — expensive and invisible. Fail loudly in the log instead.
+  if (prefixFingerprint === null) prefixFingerprint = toolSchemaFingerprint();
+  else if (prefixFingerprint !== toolSchemaFingerprint()) {
+    console.warn('[agent] TOOL SCHEMA CHANGED MID-SESSION — KV cache prefix invalidated. This should never happen.');
+    prefixFingerprint = toolSchemaFingerprint();
+  }
 
   try {
     while (loopCount < MAX_LOOPS) {
@@ -540,14 +547,14 @@ export async function runAgent(
       const messages: Message[] = [
         { role: 'system', content: SYSTEM_PROMPT }, // static prefix — never changes
         ...conversation,
-        { role: 'system', content: buildRuntimeTail(workspacePath, isFirstMessage && loopCount === 1, enabledGroups, wantOnboard && loopCount === 1) }, // volatile tail
+        { role: 'system', content: buildRuntimeTail(workspacePath, isFirstMessage && loopCount === 1, wantOnboard && loopCount === 1) }, // volatile tail
       ];
 
       // ── Call LLM (with auto-retry for transient gateway errors) ─────
       const stream = await createStreamWithRetry(client, {
         model,
         messages: messages as any,
-        tools: getActiveToolDefinitions(enabledGroups), // gated: core + enabled groups (P2)
+        tools: getToolDefinitions(), // fixed & complete — identical every call, so the cache holds
         stream: true as const,
         stream_options: { include_usage: true }, // ask provider to send usage in the final chunk
         max_tokens: 8192,
@@ -634,13 +641,11 @@ export async function runAgent(
 
       const runOne = async (c: { id: string; name: string; input: Record<string, unknown> }): Promise<ToolResult> => {
         if (c.name === 'enable_tools') {
-          // Pull a tool group into scope for subsequent turns (P2).
-          const group = String(c.input.group || '').trim();
-          if (group && group in ({ memory:1, browser:1, repomap:1, learning:1, agents:1 } as any)) {
-            enabledGroups.add(group);
-            return { tool_use_id: c.id, content: `Enabled "${group}" tools. They are now available.` };
-          }
-          return { tool_use_id: c.id, content: `Unknown group "${group}". Valid: memory, browser, repomap, learning, agents.`, is_error: true };
+          // Compat shim. Tool gating is gone (the schema is fixed and complete),
+          // but a model may still reach for this out of habit or from an older
+          // transcript. Answer usefully instead of erroring, and don't let it
+          // burn a second round trip.
+          return { tool_use_id: c.id, content: `No longer needed — every tool is already available to you. Just call the tool you want directly.` };
         }
         if (c.name === 'spawn_subagent') {
           // Runs in an isolated context and returns only a summary.
@@ -652,9 +657,6 @@ export async function runAgent(
           );
           return { tool_use_id: c.id, content: `[Sub-agent result]\n${summary}` };
         }
-        // Safety net: if the model calls a gated tool by name, enable its group.
-        const g = groupForTool(c.name);
-        if (g && g !== 'core') enabledGroups.add(g);
         return executeTool(workspacePath || '', { id: c.id, name: c.name, input: c.input });
       };
 
