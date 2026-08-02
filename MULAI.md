@@ -1,258 +1,225 @@
-# MULAI.md — Standar Proyek ElosAgent
+# MULAI.md — ElosAgent
 
-> Baca file ini SETIAP KALI memulai sesi baru.
-> File ini adalah **single source of truth** untuk konteks proyek, keputusan, dan standar.
-
----
-
-## 1. Project Overview
-
-**ElosAgent** — Web IDE lokal untuk vibe coding. UI ala Tasklet, konsep ala opencode/Cursor, jalan di `localhost`, single-user, self-host.
-
-**Visi:**
-- Aplikasi yang "pintar" bukan dari model AI-nya, tapi dari **harness + learning system** di sekelilingnya.
-- User cukup **mengarahkan** — system yang kerja, belajar, dan makin pintar seiring waktu.
-- **Gak perlu ganti chat & gak perlu ngulang** — compaction + memory vault + instincts.
-
-**Tujuan jangka pendek:** stabilisasi build yang sudah lengkap, penguatan keamanan lokal, CI, dan pengujian GitHub end-to-end.
+> **Baca file ini SETIAP KALI memulai sesi/chat baru. Cukup file ini.**
+> Ini satu-satunya sumber kebenaran: apa proyeknya, cara jalanin, kondisi sekarang, risiko, dan apa yang harus dikerjakan berikutnya.
+> Update terakhir: 2026-08-02
 
 ---
 
-## 2. Struktur File
+## 0. LANGSUNG KERJAKAN INI
 
-```
-D:\Elha\elosagent\
-│
-├── MULAI.md              ← (INI FILE) — baca dulu tiap sesi baru
-├── PRD.md                ← Spesifikasi produk (APA yang dibangun) — v2
-├── RESEARCH.md           ← Knowledge base riset (KENAPA & BAGAIMANA)
-├── DECISIONS.md          ← Log keputusan arsitektur & desain (6 keputusan)
-├── CHANGELOG.md          ← Log perubahan per milestone (M0, M2, M2b, M2c)
-├── STRESSTEST.md         ← Uji ketahanan harness (S1–S15) — use-case nyata + log temuan
-├── start.bat             ← Double klik buat jalanin app (auto-install kalau perlu)
-├── install.bat            ← Install dependencies aja (kalau mau manual)
-├── package.json          ← Root workspace monorepo (npm workspaces)
-├── tsconfig.base.json    ← Base TypeScript config
-├── .gitignore
-│
-├── backend/              ← Backend lokal (Node + Express + TS)
-│   ├── package.json
-│   ├── tsconfig.json
-│   ├── .env              ← API key (jangan commit)
-│   ├── .env.example
-│   └── src/
-│       ├── index.ts      ← Server: Express + socket.io + REST API + WebSocket agent + memory API + GitHub API
-│       ├── provider.ts   ← Multi-provider manager (CRUD, activate, key masking)
-│       ├── agent.ts      ← Agent loop (LLM → tool → loop → stream) + verification + memory + compaction
-│       ├── tools.ts      ← 20 tools: file ops, shell, memory vault, browser (+ GitHub adapters)
-│       ├── github.ts     ← GitHub integration: auth PAT, ETag cache, repo ops, staging, commit Tree API
-│       └── browser.ts    ← Playwright manager (console/network buffer, text-based)
-│
-├── frontend/             ← Frontend web (React + Vite + TS)
-│   ├── package.json
-│   ├── tsconfig.json
-│   ├── vite.config.ts
-│   ├── index.html
-│   ├── public/
-│   │   └── favicon.svg
-│   └── src/
-│       ├── main.tsx       ← Entry point
-│       ├── App.tsx        ← Root: 3-screen flow (workspace → provider → ide)
-│       ├── styles.css     ← Global styles (navy/krem/coral/gold theme, ~1000+ baris)
-│       └── components/
-│           ├── WorkspaceSelect.tsx  ← Screen 1: pilih folder project / Open GitHub Repo
-│           ├── GitHubConnect.tsx    ← Modal: connect PAT + browse repos
-│           ├── CommitModal.tsx      ← Modal: commit & push (staging → GitHub)
-│           ├── ProviderSetup.tsx    ← Screen 2: setup provider pertama
-│           ├── ProviderSettings.tsx ← Modal: manage multi-provider
-│           ├── FileTree.tsx         ← Sidebar: recursive file tree
-│           ├── ChatPanel.tsx        ← Streaming chat + tool calls + markdown
-│           └── TerminalPanel.tsx    ← Placeholder untuk M1
-│
-├── node_modules/
-└── package-lock.json
+Kalau kamu agent/AI yang baru masuk ke repo ini, urutannya:
+
+1. Baca file ini sampai habis. Jangan mulai edit sebelum paham §5 (auth) dan §6 (risiko).
+2. Pastikan baseline hijau dulu:
+   ```sh
+   npm install --ignore-scripts
+   npm test          # harus 5/5 lulus
+   npm run build     # harus sukses
+   ```
+   Kalau salah satu gagal — **perbaiki itu dulu**, jangan tambah fitur.
+3. Ambil tugas nomor 1 dari §7 (Prioritas). Jangan lompat kecuali user bilang lain.
+4. Sebelum commit: tes + build hijau, update `CHANGELOG.md`, update §4/§7 file ini kalau status berubah.
+
+**Aturan keras:**
+- Jangan pernah log / kirim ke browser: GitHub token, device code, provider API key. Respons ke browser wajib pakai bentuk auth tanpa token.
+- Setiap perubahan logika = tambah unit test.
+- Jangan nebak. Jalankan dan verifikasi (lihat §9 P5).
+
+---
+
+## 1. Apa Ini
+
+**ElosAgent** — Web IDE lokal untuk vibe coding. Single-user, self-host, jalan di `localhost`. Konsep ala opencode/Cursor.
+
+Produknya bukan model AI-nya, tapi **harness** di sekelilingnya: streaming chat, tool file & shell lokal, checkpoint, conversation recovery, memory/learning, project explore, dan GitHub workspace opsional. Bukan layanan hosted multi-user.
+
+**Visi:** user cukup **mengarahkan** — system yang kerja, belajar, dan makin pintar. Gak perlu ganti chat, gak perlu ngulang (compaction + memory vault + instincts).
+
+**Fokus jangka pendek:** stabilisasi, penguatan keamanan lokal, CI, dan pengujian GitHub end-to-end.
+
+---
+
+## 2. Cara Jalankan
+
+**Untuk user (Windows):**
+1. Double klik `install.bat` (atau langsung `start.bat` — auto-install).
+2. Double klik `start.bat`.
+3. Buka `http://localhost:3105`.
+4. Pilih folder project → setup provider (API key lewat web UI, **tidak perlu edit `.env`**) → mulai coding.
+
+**Untuk agent / dev:**
+```sh
+npm install          # termasuk postinstall Playwright Chromium
+npm run dev          # frontend :3105, backend :7676
+npm test             # Node test runner via tsx — 5 tes fokus
+npm run build
 ```
 
----
+Di environment terbatas, `npm install --ignore-scripts` cukup untuk test + build TypeScript, tapi Chromium tidak terpasang (fitur browser tool tidak jalan).
 
-## 3. Status Proyek Saat Ini
-
-- **Fase:** Stabilization + GitHub Integration Phase 1–4 backend complete (PAT/device-flow connect, browse, edit, staging, commit, push-local + secret scan, branch/pull/history/PR/conflict, LFS attributes). UI minimalist premium.
-- **Roadmap:** ~~M7–M11~~ ✅ → ~~UI Redesign~~ ✅ → ~~Chat persistence~~ ✅ → ~~Multi-session + Tools panel + Diff~~ ✅ → ~~Multi-workspace tabs~~ ✅ → ~~Background Explore~~ ✅ → ~~Stress test R1-R3~~ ✅ → **GitHub Integration Phase 1** ✅ → **Phase 2 (push-local + secret scan)** ✅ → **Phase 3 (branch/pull/history/PR/conflict)** ✅ → **Phase 4 backend (Device Flow + LFS attributes)** ✅ (large-file/browser E2E remains)
-- **Port:** Frontend `:3105` (ELOS), Backend `:7676`
-- **Layout:** [Files sidebar (dark navy, resizable)] | Chat KIRI (session tabs) | Workspace KANAN (tab: Preview / Code / Tools / **Explore** / Memory / Learning). Panel bisa **drag-resize**. Theme: Navy/Krem/Coral/Gold. Font: Inter + JetBrains Mono.
-- **Frontend components:** 19 (WorkspaceSelect, **GitHubConnect**, **CommitModal**, **PushToGitHubModal**, **HistoryModal**, **CreatePRModal**, ProviderSetup, ProviderSettings, EditorPanel, FileTree, ChatPanel, TerminalPanel, MemoryPanel, PreviewPanel, LearningPanel, ToolsPanel, DiffEditorPanel, **ExplorePanel**)
-- **Backend files:** 18 (+chat persistence, +**explore.ts**, +**session.ts**, +**github.ts**, +**secrets.ts**)
-- **Multi-workspace tabs:** Tab bar di header → buka banyak project sekaligus (local folder ATAU GitHub repo). Setiap tab punya state sendiri (tree, chat, editor, tools, diffs). **Persist 2-lapis**: localStorage + `~/.elosagent/session.json` (survive close browser & ganti browser). GitHub tab persist via localStorage format `gh:owner/repo@branch`.
-- **GitHub Integration (Phase 1):** Connect dengan PAT (classic/fine-grained, detect otomatis). Browse repos → buka sebagai workspace. File tree via GitHub API (recursive + fallback lazy-load kalau truncated). Edit file → masuk **staging buffer** (persisted di `~/.elosagent/staging/`), BUKAN auto-commit. Commit & Push via Git Tree API (batch, atomic, conflict detection pakai baseSha). Agent tools (read_file/write_file/edit_file/glob/grep/list_dir) bekerja dengan repo GitHub. ETag conditional caching (304 tidak kena rate limit). Badge branch + indikator changed files di tab.
-- **GitHub Integration (Phase 2):** **Push local → repo baru** dari header (tombol "⬆️ Push to GitHub" untuk workspace lokal). Modal: nama repo, deskripsi, public/private, branch. **Secret scan wajib** sebelum push — deteksi API keys/PAT/private keys (nama file + isi), respect `.gitignore`, temuan default di-exclude, konfirmasi risiko eksplisit untuk repo publik. Setelah push → workspace otomatis jadi GitHub-linked (bisa commit & push berikutnya).
-- **GitHub Integration (Phase 4, 2026-08-02):** Device Flow is optional (`ELOS_GITHUB_CLIENT_ID`/`GITHUB_CLIENT_ID`), uses flow IDs and server-enforced polling, and never serializes access tokens to the browser. Backend-verified `isLfs` makes LFS pointers read-only without modifying their content. Push-local can add an inferred `.gitignore` only when absent.
-- **Verification (2026-08-02):** clean `/tmp` copy: `npm install --ignore-scripts`, `npm test` (5/5), and `npm run build` ✅. Live OAuth/GitHub API behavior still needs credentialed E2E coverage; there is no CI or broad integration/browser suite.
-- **GitHub Integration (Phase 3):** **Branch dropdown** di header (switch branch, staging per branch). **Pull latest** (update baseCommitSha untuk file non-staged). **Commit History** (list commit paginated, klik → github.com). **Create Pull Request** (dari branch aktif → pilih base). **Conflict resolve UI** di CommitModal: keep mine (overwrite remote) / keep theirs (discard local).
-- **Background Explore:** Auto-scan codebase saat buka workspace baru — stack detection, structure tree, file groups. **Zero LLM token**, non-blocking, abortable.
-- **Multiple chat sessions:** Tab bar di chat → + baru, ✕ tutup, switch antar session (disabled saat agent running).
-- **Tools execution:** Real-time activity log di panel kanan (tab 🔧 Tools) — auto-open + auto-scroll saat tool jalan. Chat **bersih** (hanya text).
-- **Chat bubble:** User = putih + accent coral kanan. Assistant = cream tint + accent gold kiri. Minimalist premium.
-- **Diff view:** Saat agent edit file → auto-switch ke Code tab, tampil diff hijau `+` / merah `-` dengan gutter line numbers.
-- **Shell adaptif:** Deteksi Git Bash di Windows → Unix commands (tail, grep, cat) langsung jalan. Fallback: mapping ke PowerShell + error hint.
-- **Pre-installed:** Playwright Chromium auto-install via `postinstall`. Agent tidak perlu install apa-apa.
-- **Storage:** NO DB. Provider → `~/.elosagent/providers.json`. Session → `~/.elosagent/session.json`. GitHub auth → `~/.elosagent/github.json`. Cache → `~/.elosagent/cache/etag.json`. Staging → `~/.elosagent/staging/{owner}--{repo}--{branch}.json`. Memory → `.webide/memory/*.md` (GitHub: `~/.elosagent/memory/*.md`). Chat → `.webide/chat/conversation.json`. Tools → `.webide/chat/tools.json`.
-- **File yang sudah ada:**
-  - ✅ `PRD.md`, `RESEARCH.md`, `MULAI.md`, `DECISIONS.md`, `CHANGELOG.md`, `STRESSTEST.md`, `GITHUB_PLAN.md`
-  - ⬜ `ARCHITECTURE.md`
-  - ✅ Backend + Frontend lengkap
-
-
-### Current Priorities — 2026-08-02
-1. Harden the local trust model: `/api/health/bootstrap` is unauthenticated and returns the process token, while any loopback origin/port is accepted.
-2. Add CI and broaden the small unit suite to Device Flow timing, abort backoff, API bootstrap, push collection, integration, and browser coverage.
-3. Run credentialed GitHub E2E (all Device Flow states, LFS, generated `.gitignore`, staging/commit/push); never log tokens/device codes.
-4. Add real sandboxing/permissions: agent shell commands currently execute directly on the host. Complete large/binary and actual LFS-object handling only if in scope.
-
----
-
-## 4. Standar Update File .md
-
-Setiap kali mengubah file `.md`, ikuti aturan ini:
-
-### 4.1 PRD.md (Spesifikasi Produk)
-- Hanya diubah jika ada **perubahan keputusan** fitur/scope/arsitektur.
-- Setiap perubahan = update `## Versi` di bawah judul.
-- Jangan hapus — tulis ulang bagian yang berubah.
-
-### 4.2 RESEARCH.md (Knowledge Base)
-- **APPEND ONLY** — tidak pernah hapus konten lama.
-- Tambah referensi baru:
-  1. Tambah baris di `§1 Daftar Referensi` (tabel).
-  2. Tulis ringkasan mekanisme di `§2` sebagai sub-bagian baru.
-  3. Update `§3 Sintesis` jika ada temuan baru.
-  4. Update `§4 Checklist Implementasi` jika relevan.
-- Format entry baru: `### R{n} — Nama Sumber` dengan sub-bagian `**Mekanisme:**` dan `**Kenapa membantu:**`.
-
-### 4.3 MULAI.md (File Ini)
-- Diubah hanya jika:
-  - Struktur file berubah.
-  - Standar/sop berubah.
-  - Status proyek berubah (milestone selesai).
-- **Jaga tetap RINGKAS** — < 200 baris. Detail di file lain.
-
-### 4.4 ARCHITECTURE.md (Arsitektur Teknis)
-- Dibuat saat Milestone 0 selesai.
-- Berisi: struktur folder, data flow, component tree, teknologi.
-- Update saat ada perubahan arsitektur signifikan.
-
-### 4.5 DECISIONS.md (Keputusan)
-- Setiap keputusan arsitektur/desain dicatat.
-- Format:
-  ```markdown
-  ## YYYY-MM-DD — Judul Keputusan
-  **Konteks:** ...
-  **Opsi:** ...
-  **Keputusan:** ...
-  **Alasan:** ...
-  **Konsekuensi:** ...
-  ```
-
-### 4.6 CHANGELOG.md (Log Perubahan)
-- Setiap milestone selesai → catat apa yang berubah.
-- Format: `## M{n} — YYYY-MM-DD` dengan sub-bagian `Added`, `Changed`, `Fixed`.
-
----
-
-## 5. Alur Kerja Standar
-
-### 5.0 Cara Jalankan
-1. **Install:** double klik `install.bat` (atau `start.bat` — auto-install kalau perlu)
-2. **Jalankan:** double klik `start.bat`
-3. **Buka:** `http://localhost:3105` di browser
-4. **Pilih folder project** → **Setup provider (API key lewat web UI)** → **Mulai coding**
-
-> Port: Frontend `:3105` (elos), Backend `:7676`. Semua tools (Playwright, TypeScript, dll) otomatis terinstall. API key diisi lewat web UI, **tidak perlu edit `.env` manual**.
-
-### 5.1 Memulai sesi baru
-1. Baca `MULAI.md` (file ini).
-2. Baca `PRD.md` untuk paham scope.
-3. Baca `DECISIONS.md` untuk paham keputusan sebelumnya.
-4. Baca `CHANGELOG.md` untuk tau progress terakhir.
-5. Lanjutkan milestone sesuai prioritas.
-
-### 5.2 Menambah fitur
-1. Cek PRD — fitur ini termasuk di mana?
-2. Cek DECISIONS — ada keputusan terkait sebelumnya?
-3. Implementasi.
-4. Update CHANGELOG.
-5. Update MULAI.md §3 (Status Proyek) jika milestone berubah.
-
-### 5.3 Melakukan riset
-1. Cek RESEARCH.md §1 — sudah pernah di-riset? kalau sudah, baca ringkasannya.
-2. Kalau baru → tambah ke RESEARCH.md (append).
-3. Update PRD jika riset mengubah keputusan.
-
----
-
-## 6. Prinsip Arsitektur (dari Research)
-
-Prinsip ini **WAJIB** dipegang dalam setiap keputusan teknis:
-
-### P1: Context window adalah resource paling mahal
-Semua desain harus meminimalkan token di context window. Jika informasi tidak diperlukan untuk turn saat ini → taruh di disk, di script, atau di window terpisah.
-
-### P2: Lazy-load hampir semua hal
-Hanya system prompt & rules inti yang always-on. Tools, skills, workflow → load saat dibutuhkan.
-
-### P3: Ringkas hasil tool, jangan paste mentah
-Log, screenshot, error → diringkas sebelum masuk context. Context awet 2–3× lebih lama.
-
-### P4: Tulis ke disk sebelum kompaksi
-Semua keputusan, progress, blocker harus di-persist sebelum context di-clear.
-
-### P5: Agent jangan nebak — jalankan & verifikasi
-Setiap output harus di-test (run command, buka browser) sebelum dianggap selesai. Self-correct loop.
-
-### P6: Setiap koreksi user adalah data training
-Simpan pola koreksi → jadi instinct dengan confidence. User makin sering pakai → app makin pintar.
-
-### P7: Satu chat = banyak sesi model
-UI tidak boleh merefleksikan batas context window. Backend otomatis compact + resume.
-
----
-
-## 7. Teknologi
-
-| Layer | Pilihan | Status |
-|---|---|---|
-| Bahasa | TypeScript (full-stack) | ✅ Final |
-| Backend runtime | Node.js | ✅ Final |
-| Frontend | React + Vite + TS | ✅ Final |
-| Editor | Monaco (`@monaco-editor/react`) | ✅ Final — auto language, Ctrl+S save |
-| Terminal | @xterm/xterm + node-pty | ✅ Final — PowerShell/Bash via WebSocket |
-| Browser testing | Playwright | ✅ Final — text-based, console/network buffer |
-| Memory | Markdown vault (seperti ECC) | ✅ Final — memory vault + instincts + learning system |
-| LLM Provider | OpenAI-compatible (multi-provider) | ✅ Final — OpenRouter, Together, Groq, Ollama, dll |
-
----
-
-## 8. Referensi Cepat
-
-| Butuh | Baca |
+**Storage — NO DATABASE.** Semua file:
+| Data | Lokasi |
 |---|---|
-| Spesifikasi fitur | `PRD.md` |
-| Kenapa begini & riset | `RESEARCH.md` |
-| Status proyek saat ini | `MULAI.md §3` |
-| Uji ketahanan harness | `STRESSTEST.md` |
-| Putusannya gimana | `DECISIONS.md` |
-| Apa yang berubah | `CHANGELOG.md` |
-| Arsitektur detail | `ARCHITECTURE.md` |
-| Standar update file | `MULAI.md §4` |
+| Provider | `~/.elosagent/providers.json` |
+| Session/tab | `~/.elosagent/session.json` |
+| GitHub auth | `~/.elosagent/github.json` |
+| ETag cache | `~/.elosagent/cache/etag.json` |
+| Staging GitHub | `~/.elosagent/staging/{owner}--{repo}--{branch}.json` |
+| Memory | `.webide/memory/*.md` (repo GitHub: `~/.elosagent/memory/*.md`) |
+| Chat | `.webide/chat/conversation.json` |
+| Tools log | `.webide/chat/tools.json` |
 
 ---
 
-## 9. Versi File Ini
+## 3. Struktur File
 
-- **v1 — 2026-07-29:** Dokumen dibuat. Standar proyek awal.
-- **v2 — 2026-07-29:** Update struktur file (6 komponen frontend, 4 file backend). Update status M2c. Update teknologi (multi-provider).
-- **v3 — 2026-07-30:** UI Upgrade — ChatPanel redesign (Stop/Resend/Lihat Proses), tema navy/krem/coral/gold, font Inter+JetBrains Mono, system notification styling, layout fix workspace-content. Tabel teknologi: Playwright & Memory → ✅.
-- **v4 — 2026-07-31:** UI Redesign total — prototype style (dark sidebar, chat bubble putih, input rounded), project explorer tree, toggle panel per panel, file error 500 fix, chat persistence, multiple sessions, Tools panel, pill tool calls, diff view, system notification font monospace + strip tag, clear chat.
-- **v5 — 2026-07-31:** Multi-workspace tabs (persist 2-lapis: localStorage + backend session.json). Background Explore agent (zero-LLM scan). Chat bubble minimalist premium (user putih/coral, assistant cream/gold). Drag-resize panel. Choice buttons. Shell adaptif (Git Bash detection). Pre-installed Playwright. Port 3105/7676. Provider+model di bubble. 3 ronde stress test GUI (62 issues, 25 fixed). Rich markdown (header, tabel, list, bold/italic). Tools auto-open. Working bar "Lihat Tools" button.
-- **v6 — 2026-07-31:** GitHub Integration Phase 1 — connect PAT, browse repos, buka repo sebagai workspace, edit → staging buffer persisted, commit & push via Tree API, agent tools untuk GitHub repo. File baru: `github.ts`, `GitHubConnect.tsx`, `CommitModal.tsx`, `GITHUB_PLAN.md`. Storage GitHub: `~/.elosagent/github.json`, `~/.elosagent/staging/`, `~/.elosagent/cache/etag.json`.
-- **v7 — 2026-07-31:** GitHub Integration Phase 2 — push local → repo baru + secret scan wajib sebelum push. File baru: `secrets.ts`, `PushToGitHubModal.tsx`. Endpoint: `POST /api/github/scan-secrets`, `POST /api/github/push-local`. Tombol "⬆️ Push to GitHub" di header untuk workspace lokal.
+```
+elosagent/
+├── MULAI.md              ← (INI FILE) baca dulu tiap sesi baru — satu-satunya yang wajib
+├── CHANGELOG.md          ← log perubahan per milestone
+├── PRD.md                ← spesifikasi produk (opsional, kalau butuh detail scope)
+├── RESEARCH.md           ← knowledge base riset (append-only)
+├── DECISIONS.md          ← log keputusan arsitektur
+├── STRESSTEST.md         ← uji ketahanan harness (S1–S15)
+├── GITHUB_PLAN.md        ← rencana integrasi GitHub
+├── start.bat / install.bat
+├── package.json          ← root npm workspaces
+├── tsconfig.base.json
+│
+├── backend/src/
+│   ├── index.ts      ← Express + socket.io + REST + WebSocket agent + memory API + GitHub API
+│   ├── agent.ts      ← agent loop (LLM → tool → loop → stream) + verification + memory + compaction + abort
+│   ├── tools.ts      ← 20 tools: file ops, shell, memory vault, browser, GitHub adapters
+│   ├── github.ts     ← auth PAT + Device Flow, ETag cache, repo ops, staging, commit Tree API, LFS attributes
+│   ├── secrets.ts    ← secret scan sebelum push
+│   ├── provider.ts   ← multi-provider (CRUD, activate, key masking)
+│   ├── browser.ts    ← Playwright manager (console/network buffer, text-based)
+│   ├── explore.ts    ← background codebase scan (zero LLM token)
+│   └── session.ts    ← persist workspace tabs
+│
+└── frontend/src/
+    ├── main.tsx, App.tsx    ← root: 3-screen flow (workspace → provider → ide), state semua tab
+    ├── api.ts               ← bootstrap auth REST (lihat §5)
+    ├── styles.css           ← tema navy/krem/coral/gold
+    └── components/          ← 19 komponen: WorkspaceSelect, GitHubConnect, CommitModal,
+                                PushToGitHubModal, HistoryModal, CreatePRModal, ProviderSetup,
+                                ProviderSettings, EditorPanel, FileTree, ChatPanel, TerminalPanel,
+                                MemoryPanel, PreviewPanel, LearningPanel, ToolsPanel,
+                                DiffEditorPanel, ExplorePanel
+```
+
+**Catatan:** `backend/src/index.ts`, `agent.ts`, dan `frontend/src/App.tsx` sudah besar. Kalau menyentuhnya, pertimbangkan pecah modul.
+
+---
+
+## 4. Status Sekarang (2026-08-02)
+
+**Fase:** Stabilization. Semua fitur inti + GitHub Phase 1–4 backend selesai. Build & test hijau.
+
+**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening.
+
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (5/5), `npm run build` ✅. **Belum** ada CI, belum ada E2E berkredensial, belum ada suite integrasi/browser.
+
+**Highlight fitur:**
+- **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
+- **Multi-workspace tabs:** banyak project sekaligus (folder lokal atau repo GitHub), state terpisah per tab. Persist 2 lapis: localStorage + `~/.elosagent/session.json`. Tab GitHub format `gh:owner/repo@branch`.
+- **GitHub:** connect PAT (classic/fine-grained, auto-detect) + Device Flow opsional. Browse repo → jadi workspace. Edit → **staging buffer** (bukan auto-commit). Commit batch atomic via Tree API dengan conflict detection `baseSha`. Push local → repo baru + secret scan wajib. Branch switch, pull, history, create PR, conflict resolve (keep mine / keep theirs). ETag caching (304 tidak kena rate limit).
+- **Background Explore:** auto-scan codebase saat buka workspace — stack detection, structure tree, file groups. Zero LLM token, non-blocking, abortable.
+- **Tools panel:** activity log real-time, auto-open + auto-scroll. Chat tetap bersih (teks saja).
+- **Diff view:** agent edit file → auto-switch ke Code tab, diff hijau `+` / merah `-`.
+- **Shell adaptif:** deteksi Git Bash di Windows → perintah Unix jalan langsung. Fallback mapping PowerShell + error hint.
+
+---
+
+## 5. Model Autentikasi (WAJIB PAHAM SEBELUM EDIT)
+
+Saat backend start, dibuat **session token acak per-proses**. Frontend memanggil `GET /api/health/bootstrap` (tanpa auth), menyimpan token di memori, lalu menambahkan header `x-elos-token` **hanya** untuk request same-origin ke `/api/*`, dan mengirim token itu di Socket.IO auth. REST dan socket juga mengecek origin.
+
+Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-origin, atau non-API. UI tetap render walau bootstrap gagal menghubungi backend.
+
+> ⚠️ Ini **hanya penjaga app lokal, bukan security boundary**. Bootstrap menyerahkan token ke pemanggil mana pun yang diterima, dan kebijakan origin menerima loopback di port mana pun. Memperketat ini = tugas prioritas #1.
+
+**GitHub / Device Flow / LFS:**
+- PAT: token mentah hanya disimpan backend di `~/.elosagent/github.json`. Respons ke browser pakai bentuk publik tanpa token.
+- Device Flow: opsional, muncul hanya kalau `ELOS_GITHUB_CLIENT_ID` (atau `GITHUB_CLIENT_ID`) di-set. Tiap flow punya ID opak, expiry, dan jadwal polling yang dipaksakan server. Flow ID basi ditolak; `slow_down` dari GitHub menambah interval 5 detik. Token hasilnya divalidasi + disimpan backend, **tidak pernah** dikirim ke browser.
+- Push-local: secret scan dulu, lalu boleh menambahkan `.gitignore` hasil inferensi **hanya** pada commit remote pertama dan **hanya** kalau belum ada file semacam itu.
+- LFS: backend mem-parse aturan `.gitattributes` root secara berurutan dan menandai respons tree/folder/file dengan `isLfs`. Didukung: basename umum, anchored, `**`, `*`, `?`, character class. Frontend membiarkan isi pointer apa adanya, menampilkan peringatan terpisah, dan mematikan tulis + Save di editor.
+
+---
+
+## 6. Risiko & Batasan yang Diketahui
+
+- **Tidak ada sandbox.** Perintah shell agent jalan langsung di host dengan permission user. Command guard + checkpoint mengurangi kesalahan, bukan isolasi.
+- **Bootstrap trust lemah.** `/api/health/bootstrap` tanpa auth mengembalikan session token; loopback origin di port mana pun diterima.
+- **Tidak ada CI.** Verifikasi manual. Ada unit test fokus untuk conversation repair & LFS, tapi belum ada suite integrasi/browser.
+- Device Flow & perilaku GitHub API **belum diuji dengan kredensial asli**. Jangan log token/device code saat menambah E2E.
+- LFS hanya mengenali pointer dan mencegah edit di UI — **tidak** download/upload objek LFS.
+- Preview file binary/besar dari remote masih terbatas. Push-local bisa meninggalkan repo baru kosong kalau langkah upload berikutnya gagal.
+- Provider secret & GitHub auth disimpan sebagai file lokal biasa. Tinjau permission file / enkripsi sebelum distribusi lebih luas.
+
+---
+
+## 7. Prioritas Kerja Berikutnya
+
+1. **Redesign bootstrap & origin trust** — supaya halaman loopback sembarangan tidak bisa mendapat token proses. Jangan rusak Vite dev mode dan Socket.IO.
+2. **Tambah CI** untuk `npm test` + `npm run build`, lalu perluas tes: timing/race Device Flow, abort backoff, API bootstrap, pengumpulan file push, route GitHub.
+3. **E2E GitHub berkredensial** — PAT, semua terminal state Device Flow + `slow_down`, staging/commit, exclusion push-local, repo LFS asli.
+4. **Sandbox / permission model nyata** untuk shell & file tool di host.
+5. **Handling file besar/binary** dan transfer objek Git LFS sungguhan — hanya kalau memang masuk scope produk.
+
+---
+
+## 8. Aturan Update Dokumen
+
+| File | Aturan |
+|---|---|
+| `MULAI.md` (ini) | Update kalau struktur, status, risiko, atau prioritas berubah. **Jaga tetap ringkas.** Ini yang dibaca sesi baru. |
+| `CHANGELOG.md` | Setiap milestone/perubahan selesai → catat. Format `## M{n} — YYYY-MM-DD` dengan `Added`, `Changed`, `Fixed`. |
+| `PRD.md` | Hanya kalau ada perubahan keputusan fitur/scope. Tulis ulang bagian yang berubah, jangan hapus. Update `## Versi`. |
+| `RESEARCH.md` | **APPEND ONLY.** Entry baru `### R{n} — Nama Sumber` dengan `**Mekanisme:**` dan `**Kenapa membantu:**`. Update §1 tabel, §3 sintesis, §4 checklist. |
+| `DECISIONS.md` | Setiap keputusan arsitektur/desain. Format: `## YYYY-MM-DD — Judul` + `Konteks`, `Opsi`, `Keputusan`, `Alasan`, `Konsekuensi`. |
+| `ARCHITECTURE.md` | Belum dibuat. Isi: struktur folder, data flow, component tree. |
+
+**Alur menambah fitur:** cek PRD → cek DECISIONS → implementasi → tes + build hijau → update CHANGELOG → update §4/§7 file ini.
+
+---
+
+## 9. Prinsip Arsitektur (WAJIB)
+
+- **P1 — Context window adalah resource paling mahal.** Minimalkan token. Info yang tidak dibutuhkan turn ini → taruh di disk/script/window terpisah.
+- **P2 — Lazy-load hampir semua hal.** Hanya system prompt & rules inti yang always-on. Tools, skills, workflow → load saat dibutuhkan.
+- **P3 — Ringkas hasil tool, jangan paste mentah.** Log, screenshot, error → diringkas dulu. Context awet 2–3× lebih lama.
+- **P4 — Tulis ke disk sebelum kompaksi.** Keputusan, progress, blocker harus persist sebelum context di-clear.
+- **P5 — Jangan nebak, jalankan & verifikasi.** Setiap output di-test (run command, buka browser) sebelum dianggap selesai.
+- **P6 — Setiap koreksi user adalah data training.** Simpan pola koreksi → jadi instinct dengan confidence.
+- **P7 — Satu chat = banyak sesi model.** UI tidak boleh merefleksikan batas context window. Backend auto compact + resume.
+
+---
+
+## 10. Teknologi
+
+| Layer | Pilihan |
+|---|---|
+| Bahasa | TypeScript (full-stack) |
+| Backend | Node.js + Express 5 + Socket.IO |
+| Frontend | React 19 + Vite |
+| Editor | Monaco (`@monaco-editor/react`) — auto language, Ctrl+S save |
+| Terminal | @xterm/xterm + node-pty (PowerShell/Bash via WebSocket) |
+| Browser testing | Playwright — text-based, console/network buffer |
+| Memory | Markdown vault + instincts + learning system |
+| LLM Provider | OpenAI-compatible multi-provider (OpenRouter, Together, Groq, Ollama, dll) |
+| Port | Frontend `:3105` (ELOS), Backend `:7676` |
+
+---
+
+## 11. Riwayat Versi File Ini
+
+- **v1–v2 (2026-07-29):** dokumen dibuat, standar proyek awal, multi-provider.
+- **v3 (2026-07-30):** UI upgrade — ChatPanel redesign, tema navy/krem/coral/gold, font Inter + JetBrains Mono.
+- **v4 (2026-07-31):** UI redesign total, project explorer, chat persistence, multiple sessions, Tools panel, diff view.
+- **v5 (2026-07-31):** Multi-workspace tabs, Background Explore, drag-resize, shell adaptif, pre-installed Playwright, port 3105/7676, stress test R1–R3.
+- **v6 (2026-07-31):** GitHub Phase 1 — PAT, browse, staging buffer, commit Tree API.
+- **v7 (2026-07-31):** GitHub Phase 2 — push local + secret scan wajib.
+- **v8 (2026-08-02):** GitHub Phase 4 backend (Device Flow + LFS attributes). Build repair: modul hilang dipulihkan, kebocoran token diperbaiki, conversation repair diperbaiki, LFS read-only benar. Tes 5/5 + build hijau.
+- **v9 (2026-08-02):** `HANDOFF.md` digabung ke sini. **MULAI.md sekarang satu-satunya file yang wajib dibaca saat memulai sesi baru.**

@@ -4,12 +4,22 @@
 
 ---
 
+## Docs Consolidation — 2026-08-02
+
+### Changed
+- `MULAI.md` is now the single onboarding document: it merges the handoff content (architecture, run/verify steps, auth model, GitHub/Device Flow/LFS behavior, known risks, prioritized next work) with the existing project standards, workflow rules, and principles. A new "LANGSUNG KERJAKAN INI" section states exactly what a new session must do first.
+
+### Removed
+- Deleted `HANDOFF.md`. Its content lives in `MULAI.md` so there is only one file to read at the start of a session.
+
+---
+
 ## Build Repair + Hardening — 2026-08-02
 
 ### Added
 - Restored the missing backend Agent, GitHub Device Flow/LFS/generated-gitignore, secrets, and frontend API-bootstrap contracts required by existing callers on `main`.
 - Added focused Node tests for conversation repair and Git attributes detection/matching, wired through `npm test`.
-- Added `HANDOFF.md` with current architecture, run instructions, security model, limitations, and next work.
+- Added `HANDOFF.md` with current architecture, run instructions, security model, limitations, and next work. (Later merged into `MULAI.md` — see Docs Consolidation above.)
 
 ### Changed
 - Device Flow now uses opaque flow IDs, rejects stale polls, enforces polling intervals server-side, applies GitHub's five-second `slow_down`, and reschedules/cleans up the browser timer safely.
