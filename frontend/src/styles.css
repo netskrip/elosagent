@@ -184,7 +184,7 @@ body {
 .workspace-tab-name { overflow: hidden; text-overflow: ellipsis; max-width: 140px; }
 .workspace-tab-close {
   background: none; border: none; color: rgba(245,240,225,0.3); cursor: pointer;
-  font-size: 10px; padding: 1px 3px; border-radius: 3px; line-height: 1;
+  font-size: 12px; padding: 1px 3px; border-radius: 3px; line-height: 1;
   opacity: 0; transition: opacity 0.15s;
 }
 .workspace-tab:hover .workspace-tab-close { opacity: 1; }
@@ -275,7 +275,7 @@ body {
 }
 
 .sidebar-filecount {
-  font-size: 0.65rem;
+  font-size: 12px;
   color: rgba(245, 240, 225, 0.4);
   background: rgba(255, 255, 255, 0.06);
   padding: 0.1rem 0.4rem;
@@ -297,7 +297,7 @@ body {
 .sidebar-toggle-btn:hover { color: var(--gold); background: rgba(255,255,255,0.08); }
 
 .sidebar-title {
-  font-size: 11px;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: rgba(245, 240, 225, 0.85);
@@ -444,7 +444,7 @@ body {
 .diff-bar-tab:hover { background: rgba(255,255,255,0.12); color: var(--cream); }
 .diff-bar-tab.active { background: rgba(255,255,255,0.15); color: var(--gold); }
 .diff-bar-action {
-  font-size: 0.7rem;
+  font-size: 12px;
   font-weight: 700;
 }
 .diff-bar-action.write { color: var(--success); }
@@ -514,7 +514,7 @@ body {
 .filetree-chevron {
   flex-shrink: 0;
   width: 14px;
-  font-size: 0.65rem;
+  font-size: 12px;
   color: rgba(245,240,225,0.35);
   text-align: center;
   transition: transform 0.15s ease;
@@ -642,7 +642,7 @@ body {
 .chat-session-close {
   background: none;
   border: none;
-  font-size: 10px;
+  font-size: 12px;
   color: var(--text-dim);
   cursor: pointer;
   padding: 1px 3px;
@@ -686,7 +686,7 @@ body {
   gap: 4px;
   margin-left: auto;
   padding: 3px 10px;
-  font-size: 0.68rem;
+  font-size: 12px;
   font-family: 'JetBrains Mono', monospace;
   background: var(--bg3);
   border-radius: 999px;
@@ -710,7 +710,7 @@ body {
 
 /* Model tag inside chat bubble (user + assistant) */
 .chat-model-tag {
-  font-size: 0.58rem;
+  font-size: 12px;
   font-family: 'JetBrains Mono', monospace;
   padding: 1px 6px;
   background: var(--bg3);
@@ -853,7 +853,7 @@ body {
 }
 
 .chat-role {
-  font-size: 0.65rem;
+  font-size: 12px;
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -874,7 +874,7 @@ body {
   letter-spacing: 0;
   text-transform: none;
   opacity: 0.7;
-  font-size: 0.68rem;
+  font-size: 12px;
 }
 .chat-text { white-space: pre-wrap; line-height: 1.6; }
 
@@ -885,7 +885,7 @@ body {
   align-self: center;
   z-index: 5;
   padding: 5px 14px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--cream);
   background: var(--navy);
@@ -907,7 +907,7 @@ body {
   align-items: center;
 }
 .tool-pills-summary {
-  font-size: 0.7rem;
+  font-size: 12px;
   color: var(--text-dim);
   margin-left: 4px;
   font-weight: 500;
@@ -960,7 +960,7 @@ body {
   font-weight: 500;
   color: var(--fg);
   font-family: 'JetBrains Mono', monospace;
-  font-size: 0.72rem;
+  font-size: 12px;
 }
 .tool-pill-spinner {
   animation: spin 1s linear infinite;
@@ -971,7 +971,7 @@ body {
 .tool-pill-status { font-size: 0.75rem; }
 .tool-pill-chevron {
   margin-left: auto;
-  font-size: 0.6rem;
+  font-size: 12px;
   color: var(--text-dim);
   opacity: 0.6;
 }
@@ -981,7 +981,7 @@ body {
   background: var(--bg);
 }
 .tool-pill-label {
-  font-size: 0.65rem;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-dim);
   text-transform: uppercase;
@@ -993,7 +993,7 @@ body {
   color: #b9f6ca;
   border-radius: 6px;
   padding: 6px 8px;
-  font-size: 0.7rem;
+  font-size: 12px;
   line-height: 1.35;
   overflow-x: auto;
   max-height: 150px;
@@ -1072,7 +1072,7 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  font-size: 0.62rem;
+  font-size: 12px;
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -1101,7 +1101,7 @@ body {
 }
 .system-notification-time {
   flex-shrink: 0;
-  font-size: 0.65rem;
+  font-size: 12px;
   color: var(--fg2);
   opacity: 0.65;
   margin-left: auto;
@@ -1192,7 +1192,7 @@ body {
 }
 .working-peek {
   margin-left: auto;
-  font-size: 0.72rem;
+  font-size: 12px;
   font-weight: 600;
   color: var(--gold);
   background: rgba(255,255,255,0.1);
@@ -1327,7 +1327,7 @@ body {
 }
 
 .input-hint {
-  font-size: 10.5px;
+  font-size: 12px;
   color: var(--text-dim);
   margin-top: 6px;
   padding-left: 6px;
@@ -1410,7 +1410,7 @@ body {
   flex-shrink: 0;
 }
 .editor-modified {
-  font-size: 0.7rem;
+  font-size: 12px;
   color: var(--accent);
   font-style: italic;
 }
@@ -1875,7 +1875,7 @@ body {
   display: block;
 }
 .provider-badge {
-  font-size: 0.65rem;
+  font-size: 12px;
   background: var(--accent);
   color: var(--accent-fg);
   padding: 0.1rem 0.4rem;
@@ -2015,7 +2015,7 @@ body {
 }
 
 .memory-kind {
-  font-size: 0.65rem;
+  font-size: 12px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
   padding: 0.1rem 0.4rem;
@@ -2028,7 +2028,7 @@ body {
 .memory-kind.handoff { background: #5c3a1a; color: #ffa060; }
 
 .memory-date {
-  font-size: 0.7rem;
+  font-size: 12px;
   color: var(--fg2);
 }
 
@@ -2047,7 +2047,7 @@ body {
 }
 
 .memory-card-tags {
-  font-size: 0.7rem;
+  font-size: 12px;
   color: var(--accent);
   margin-top: 0.2rem;
 }
@@ -2096,7 +2096,7 @@ body {
   color: var(--navy);
 }
 .memory-bubble-date {
-  font-size: 0.72rem;
+  font-size: 12px;
   color: var(--text-dim);
   margin-bottom: 6px;
 }
@@ -2107,7 +2107,7 @@ body {
   margin-bottom: 10px;
 }
 .memory-tag {
-  font-size: 0.68rem;
+  font-size: 12px;
   padding: 2px 8px;
   background: var(--coral-dim);
   color: var(--coral);
@@ -2293,7 +2293,7 @@ body {
   white-space: nowrap;
 }
 .recent-path {
-  font-size: 0.7rem;
+  font-size: 12px;
   color: var(--fg2);
   font-family: monospace;
   overflow: hidden;
@@ -2329,7 +2329,7 @@ body {
   background: transparent;
   color: inherit;
   cursor: pointer;
-  font-size: 0.68rem;
+  font-size: 12px;
   padding: 0.05rem 0.35rem;
   border-radius: 4px;
   opacity: 0;
@@ -2362,7 +2362,7 @@ body {
   gap: 0.5rem;
   flex-wrap: wrap;
 }
-.chat-edit-hint { font-size: 0.68rem; color: var(--fg2); }
+.chat-edit-hint { font-size: 12px; color: var(--fg2); }
 
 /* ── Token usage bar ───────────────────────────────── */
 .chat-usage {
@@ -2371,7 +2371,7 @@ body {
   align-items: center;
   gap: 0.35rem;
   padding: 0.35rem 0.9rem;
-  font-size: 0.7rem;
+  font-size: 12px;
   color: var(--fg2);
   border-top: 1px solid var(--border);
   background: var(--bg2);
@@ -2412,7 +2412,7 @@ body {
   color: var(--fg);
   border-radius: 10px;
   padding: 0.05rem 0.5rem;
-  font-size: 0.72rem;
+  font-size: 12px;
   font-weight: 600;
 }
 .learning-hint { color: var(--fg2); font-size: 0.8rem; line-height: 1.4; }
@@ -2425,7 +2425,7 @@ body {
 }
 .learning-card.active { border-left: 3px solid var(--accent); }
 .learning-card-title { font-weight: 600; font-size: 0.88rem; margin-bottom: 0.25rem; }
-.learning-id { color: var(--fg2); font-weight: 400; font-size: 0.72rem; font-family: monospace; }
+.learning-id { color: var(--fg2); font-weight: 400; font-size: 12px; font-family: monospace; }
 .learning-rule { font-size: 0.85rem; color: var(--accent); margin-bottom: 0.35rem; }
 .learning-meta { font-size: 0.76rem; color: var(--fg2); margin-bottom: 0.15rem; }
 .learning-meta b { color: var(--fg); font-weight: 600; }
@@ -2438,7 +2438,7 @@ body {
 }
 .learning-kind {
   display: inline-block;
-  font-size: 0.68rem;
+  font-size: 12px;
   font-weight: 600;
   padding: 0.05rem 0.4rem;
   border-radius: 4px;
@@ -2514,7 +2514,7 @@ body {
   gap: 0.3rem;
 }
 .tool-chip {
-  font-size: 0.68rem;
+  font-size: 12px;
   padding: 0.18rem 0.5rem;
   border-radius: 999px;
   background: rgba(255, 110, 64, 0.12);
@@ -2548,6 +2548,41 @@ body {
   border-radius: 8px;
   padding: 0.4rem 0.6rem;
   display: inline-block;
+}
+
+/* ── Resume banner (interrupted turn after reconnect) ─ */
+.chat-resume-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin: 0.75rem 1rem;
+  padding: 0.65rem 0.9rem;
+  font-size: 0.85rem;
+  color: var(--navy);
+  background: linear-gradient(135deg, var(--warm-soft), #fdf3dd);
+  border: 1px solid var(--warm);
+  border-radius: 12px;
+  box-shadow: 0 2px 8px rgba(109, 80, 21, 0.12);
+}
+.chat-resume-icon { font-size: 1rem; }
+.chat-resume-text { flex: 1; min-width: 140px; }
+.chat-resume-btn {
+  padding: 0.3rem 0.85rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  border-radius: 8px;
+  background: var(--coral);
+  color: #fff;
+  border: none;
+  cursor: pointer;
+  transition: filter 0.15s ease;
+}
+.chat-resume-btn:hover { filter: brightness(1.08); }
+.chat-resume-dismiss {
+  padding: 0.3rem 0.7rem;
+  font-size: 0.8rem;
+  border-radius: 8px;
 }
 
 /* ── "Lihat Proses" big modal ──────────────────────── */
@@ -2645,7 +2680,7 @@ body {
   border-radius: 50%;
   background: var(--bg3);
   color: var(--fg2);
-  font-size: 0.72rem;
+  font-size: 12px;
   font-weight: 700;
   display: flex;
   align-items: center;
@@ -2767,7 +2802,7 @@ body {
   margin-bottom: 0.15rem;
 }
 .tool-entry-num {
-  font-size: 0.65rem;
+  font-size: 12px;
   color: var(--text-dim);
   font-family: 'JetBrains Mono', monospace;
   min-width: 22px;
@@ -2781,7 +2816,7 @@ body {
 .tool-entry summary {
   cursor: pointer;
   color: var(--text-dim);
-  font-size: 0.72rem;
+  font-size: 12px;
   margin-top: 0.2rem;
 }
 .tool-entry-pre {
@@ -2789,7 +2824,7 @@ body {
   color: #b9f6ca;
   border-radius: 6px;
   padding: 0.5rem;
-  font-size: 0.72rem;
+  font-size: 12px;
   line-height: 1.35;
   overflow-x: auto;
   max-height: 180px;
@@ -2798,6 +2833,72 @@ body {
   font-family: 'JetBrains Mono', monospace;
 }
 .tool-entry-pre-error { color: #fca5a5; }
+
+/* ── Tools Terminal (gaya terminal: input → output berurutan) ── */
+.tools-terminal {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.6rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  background: #0d1b2a;
+  font-family: 'JetBrains Mono', monospace;
+}
+.term-block {
+  background: #101f33;
+  border: 1px solid #1e3450;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.term-block-error { border-left: 3px solid var(--danger); }
+.term-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.6rem;
+  background: #16283f;
+  border-bottom: 1px solid #1e3450;
+  font-size: 12px;
+  color: #d8e2ef;
+  font-weight: 600;
+}
+.term-title-icon { flex-shrink: 0; font-size: 0.85rem; }
+.term-title-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.term-title-status { font-size: 12px; font-weight: 500; }
+.term-status.working { color: #f5b56b; animation: blink 1.2s ease-in-out infinite; }
+.term-status.done { color: #6ee7a0; }
+.term-status.error { color: #fca5a5; }
+.term-input {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  padding: 0.4rem 0.6rem;
+  background: #0b1623;
+  border-bottom: 1px dashed #1e3450;
+}
+.term-prompt { color: #6ee7a0; font-weight: 700; user-select: none; flex-shrink: 0; }
+.term-input .term-pre { color: #cfe3f7; }
+.term-output {
+  padding: 0.4rem 0.6rem;
+  background: #0b1623;
+  color: #b9c8dd;
+}
+.term-output-error { color: #fca5a5; }
+.term-pre {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  max-height: 260px;
+  overflow-y: auto;
+  color: inherit;
+}
+@keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
 
 /* ── Explore Panel ────────────────────────────────── */
 .explore-panel {
@@ -2856,7 +2957,7 @@ body {
 }
 .explore-tags { display: flex; flex-wrap: wrap; gap: 4px; }
 .explore-tag {
-  font-size: 0.7rem; font-weight: 600; padding: 3px 10px;
+  font-size: 12px; font-weight: 600; padding: 3px 10px;
   background: var(--coral-dim); color: var(--coral); border-radius: 999px;
 }
 .explore-section-title {
@@ -2873,11 +2974,11 @@ body {
 .explore-file-type { font-weight: 600; color: var(--navy); font-family: 'JetBrains Mono', monospace; }
 .explore-file-list { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 3px; }
 .explore-file-item {
-  font-size: 0.7rem; padding: 2px 6px; background: var(--bg3); border-radius: 4px;
+  font-size: 12px; padding: 2px 6px; background: var(--bg3); border-radius: 4px;
   font-family: 'JetBrains Mono', monospace; color: var(--text-dim);
   max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.explore-file-more { font-size: 0.7rem; color: var(--text-dim); font-style: italic; }
+.explore-file-more { font-size: 12px; color: var(--text-dim); font-style: italic; }
 
 /* ── Diff Editor Panel ────────────────────────────── */
 .diff-panel {
@@ -2986,7 +3087,7 @@ body {
   padding: 10px 12px;
   border-radius: 8px;
 }
-.github-token-info code { background: rgba(0, 0, 0, 0.06); padding: 1px 5px; border-radius: 4px; font-size: 11px; }
+.github-token-info code { background: rgba(0, 0, 0, 0.06); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
 .github-fine-note { display: block; margin-top: 4px; opacity: 0.85; }
 .github-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
@@ -3003,7 +3104,7 @@ body {
 }
 .github-status-user { display: flex; align-items: center; gap: 6px; flex: 1; }
 .github-avatar { width: 20px; height: 20px; border-radius: 50%; }
-.github-status-token { color: var(--text-dim); font-size: 11px; }
+.github-status-token { color: var(--text-dim); font-size: 12px; }
 .github-search-row { display: flex; gap: 8px; }
 .github-search-row .welcome-input { flex: 1; }
 .github-repo-list { flex: 1; overflow-y: auto; border: 1px solid var(--border-light); border-radius: 10px; min-height: 120px; }
@@ -3023,17 +3124,17 @@ body {
 .github-repo-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .github-repo-name { font-weight: 600; font-size: 13px; }
 .github-repo-desc { font-size: 12px; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.github-repo-meta { font-size: 11px; color: var(--text-dim); opacity: 0.8; }
+.github-repo-meta { font-size: 12px; color: var(--text-dim); opacity: 0.8; }
 .github-pagination { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .github-manual { display: flex; align-items: center; gap: 8px; }
-.github-manual-label { font-size: 11px; color: var(--text-dim); white-space: nowrap; }
+.github-manual-label { font-size: 12px; color: var(--text-dim); white-space: nowrap; }
 .github-manual .welcome-input { flex: 1; }
 .github-open-row { display: flex; gap: 8px; }
 .github-branch-input { flex: 1; }
 
 /* Workspace tab badges */
 .workspace-tab-branch {
-  font-size: 10px;
+  font-size: 12px;
   background: rgba(233, 113, 72, 0.2);
   color: var(--coral, #e97148);
   padding: 1px 6px;
@@ -3041,7 +3142,7 @@ body {
   margin-left: 6px;
 }
 .workspace-tab-changed {
-  font-size: 10px;
+  font-size: 12px;
   background: rgba(233, 113, 72, 0.25);
   color: #fff;
   padding: 1px 6px;
@@ -3103,7 +3204,7 @@ body {
   align-items: center;
   justify-content: center;
   border-radius: 4px;
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 700;
   flex-shrink: 0;
 }
@@ -3112,7 +3213,7 @@ body {
 .kind-deleted { background: rgba(220, 38, 38, 0.15); color: #b91c1c; }
 .kind-renamed { background: rgba(59, 130, 246, 0.15); color: #1d4ed8; }
 .commit-file-path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.commit-file-by { font-size: 11px; opacity: 0.6; }
+.commit-file-by { font-size: 12px; opacity: 0.6; }
 .commit-message-row { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
 .commit-label { font-size: 12px; }
 .commit-message-input { width: 100%; resize: vertical; }
@@ -3188,7 +3289,7 @@ body {
   display: flex;
   gap: 6px;
   align-items: center;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-dim);
   flex-wrap: wrap;
 }
@@ -3277,7 +3378,7 @@ body {
 }
 .history-item:last-child { border-bottom: none; }
 .history-item:hover { background: rgba(0, 0, 0, 0.03); }
-.history-dot { color: var(--coral); font-size: 10px; }
+.history-dot { color: var(--coral); font-size: 12px; }
 .history-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .history-message {
   font-size: 13px;
@@ -3286,9 +3387,9 @@ body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.history-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--text-dim); }
+.history-meta { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-dim); }
 .history-avatar { width: 16px; height: 16px; border-radius: 50%; }
-.history-sha { font-family: 'JetBrains Mono', monospace; font-size: 11px; color: var(--text-dim); }
+.history-sha { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--text-dim); }
 
 /* Create PR modal */
 .pr-modal { width: 480px; max-width: 94vw; }
@@ -3343,3 +3444,458 @@ body {
   margin-bottom: 4px;
 }
 .conflict-actions { display: flex; gap: 6px; }
+
+/* Device Flow */
+.device-flow-box {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  background: rgba(22, 163, 74, 0.06);
+  border: 1px solid rgba(22, 163, 74, 0.25);
+  border-radius: 8px;
+}
+.device-flow-title { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.device-flow-active {
+  margin-bottom: 12px;
+  padding: 12px;
+  background: var(--cream-dark, #efe8d5);
+  border-radius: 8px;
+}
+.device-flow-step { font-size: 13px; margin-bottom: 8px; line-height: 1.6; }
+.device-code {
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 4px;
+  color: var(--coral, #e97148);
+  background: #fff;
+  border: 1px dashed var(--border-light);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-top: 6px;
+  display: inline-block;
+}
+.device-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-dim);
+  font-size: 12px;
+  margin: 4px 0 12px;
+}
+.device-divider::before,
+.device-divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--border-light);
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   UX_REPORT.md remediation layer
+   Accessibility, responsive layout, and the new result/preview affordances.
+   Kept at the end of the sheet so it wins without touching existing rules.
+   ══════════════════════════════════════════════════════════════════════ */
+
+/* ── #3 Visible keyboard focus (WCAG 2.4.7) ─────────────────────────── */
+/* Everything interactive gets a 2px coral ring. :focus-visible means mouse
+   users never see it, keyboard users always do. */
+:where(a, button, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+/* On the dark navy header/sidebar, gold reads better than coral. */
+.app-header :where(a, button, input, select):focus-visible,
+.files-sidebar :where(a, button, input, select):focus-visible {
+  outline-color: var(--gold);
+}
+.chat-input:focus-visible,
+.welcome-input:focus-visible,
+.preview-url:focus-visible {
+  outline: 2px solid var(--coral);
+  outline-offset: 1px;
+  border-color: transparent;
+}
+/* Skip the ring on the composer wrapper itself; the textarea owns focus. */
+.chat-input-wrapper:focus-within {
+  box-shadow: 0 0 0 2px rgba(255, 110, 64, 0.35);
+}
+
+/* ── #8 Accessible-but-invisible labels ─────────────────────────────── */
+.sr-only {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── #4 Headings keep their looks, lose their default sizing ────────── */
+h1, h2, h3, h4 { font-size: inherit; font-weight: inherit; }
+.app-logo { font-size: 15px; font-weight: 700; }
+.welcome-logo { font-size: 1.8rem; font-weight: 700; }
+.sidebar-title { font-size: 12px; font-weight: 600; text-transform: uppercase; }
+.welcome-heading {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--fg);
+  margin: 0 0 0.5rem;
+}
+.chat-empty-title { font-size: 1.15rem; font-weight: 700; }
+.tools-title { font-size: 12px; font-weight: 600; }
+
+/* ── #6 Primary CTA reads as enabled, not greyed out ────────────────── */
+.btn-primary {
+  background: var(--coral);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(255, 110, 64, 0.28);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  box-shadow: 0 4px 14px rgba(255, 110, 64, 0.4);
+}
+.btn-primary:disabled {
+  background: var(--border);
+  color: var(--text-dim);
+  box-shadow: none;
+}
+.btn-open {
+  width: 100%;
+  margin-top: 0.85rem;
+  height: 42px;
+  font-size: 0.92rem;
+}
+
+/* ── #5 Send button is honestly disabled when there's nothing to send ─ */
+.btn-send:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+  transform: none;
+  background: var(--text-dim);
+}
+.btn-send:disabled:hover { background: var(--text-dim); transform: none; }
+
+/* ── Language switcher (#1) ─────────────────────────────────────────── */
+.lang-switcher {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.lang-switcher-light { background: rgba(30, 61, 89, 0.08); }
+.lang-option {
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  padding: 3px 8px;
+  border-radius: 5px;
+  color: rgba(245, 240, 225, 0.6);
+  transition: background 0.15s, color 0.15s;
+}
+.lang-switcher-light .lang-option { color: var(--text-dim); }
+.lang-option:hover { color: var(--gold); }
+.lang-switcher-light .lang-option:hover { color: var(--coral); }
+.lang-option.active {
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--gold);
+}
+.lang-switcher-light .lang-option.active {
+  background: var(--white);
+  color: var(--coral);
+  box-shadow: var(--shadow-sm);
+}
+.welcome-topbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 0.5rem;
+}
+
+/* ── #10 Connection status: label + explanation on hover ────────────── */
+.conn-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: help;
+}
+.conn-status-text {
+  font-size: 12px;
+  color: rgba(245, 240, 225, 0.65);
+}
+
+/* ── #9 Recent-workspace delete confirmation ────────────────────────── */
+.recent-list { list-style: none; margin: 0; padding: 0; }
+.recent-row { list-style: none; }
+.recent-open {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: none;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  min-width: 0;
+}
+.recent-info { display: flex; flex-direction: column; min-width: 0; }
+.recent-item-confirm {
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.recent-confirm-text {
+  flex: 1;
+  font-size: 12px;
+  color: var(--fg2);
+  min-width: 140px;
+}
+
+/* ── File tree items are real buttons now ───────────────────────────── */
+.filetree-item {
+  width: 100%;
+  border: none;
+  background: none;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+}
+
+/* ── Result card: R1–R3 (files you can click, preview you can open) ─── */
+.result-card {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--success);
+  border-radius: 10px;
+  background: var(--white);
+  box-shadow: var(--shadow-sm);
+}
+.result-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.result-card-title { font-size: 13px; font-weight: 600; color: var(--fg); }
+.result-card-count { font-size: 12px; color: var(--fg2); }
+.result-files { display: flex; flex-wrap: wrap; gap: 6px; }
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg2);
+  color: var(--fg);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 0.15s, border-color 0.15s, transform 0.15s;
+}
+.file-chip:hover {
+  background: var(--coral-dim);
+  border-color: var(--coral);
+  transform: translateY(-1px);
+}
+.result-preview-btn { margin-top: 10px; height: 32px; }
+
+/* ── Activity log: clickable titles + expandable output (C2, C5) ────── */
+.term-title-link {
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: rgba(255, 110, 64, 0.4);
+  text-underline-offset: 3px;
+}
+.term-title-link:hover { color: var(--coral); text-decoration-color: var(--coral); }
+.term-expand {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border: 1px solid rgba(245, 240, 225, 0.2);
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(245, 240, 225, 0.7);
+  font-size: 12px;
+  cursor: pointer;
+}
+.term-expand:hover { color: var(--gold); border-color: var(--gold); }
+.tools-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-light);
+}
+.tools-empty-icon { font-size: 28px; display: block; margin-bottom: 8px; opacity: 0.5; }
+
+/* ── Preview: Run control + live status chip (C3) ───────────────────── */
+.preview-toolbar { flex-wrap: wrap; gap: 6px; }
+.preview-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--success);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(22, 163, 74, 0.1);
+  cursor: help;
+  white-space: nowrap;
+}
+.preview-status-dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  animation: preview-pulse 2s ease-in-out infinite;
+}
+@keyframes preview-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+.preview-external {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+.preview-empty-icon { font-size: 34px; opacity: 0.45; }
+.preview-empty-title { font-size: 0.95rem; font-weight: 600; color: var(--fg); }
+.preview-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.preview-error { color: var(--danger); font-size: 12px; }
+
+/* ── #2 Responsive: one pane at a time below 900px ──────────────────── */
+.mobile-switcher {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px;
+  background: var(--white);
+  border-bottom: 1px solid var(--border-light);
+  flex-shrink: 0;
+}
+.mobile-switch {
+  flex: 1;
+  padding: 9px 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-dim);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.mobile-switch:hover { color: var(--coral); }
+.mobile-switch.active {
+  background: var(--coral-dim);
+  color: var(--coral);
+  font-weight: 600;
+}
+
+@media (max-width: 900px) {
+  /* The old three-column grid overflowed and clipped controls; now each pane
+     takes the full width and the switcher above chooses between them. */
+  .app-body-narrow { flex-direction: column; }
+  .app-body-narrow > .files-sidebar,
+  .app-body-narrow > .chat-side,
+  .app-body-narrow > .workspace-side {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100%;
+    flex: 1 1 auto !important;
+    border-left: none;
+  }
+  .app-body-narrow > .files-sidebar { height: 100%; }
+
+  .app-header {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: 8px 10px;
+    height: auto;
+  }
+  .header-right { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .workspace-tabs { max-width: 100%; overflow-x: auto; }
+
+  /* Tabs scroll instead of running off the edge. */
+  .tab-bar { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .tab { white-space: nowrap; padding: 11px 12px 9px; }
+
+  .resize-handle { display: none; }
+  .welcome-card { padding: 1.5rem; }
+  html, body, #root { overflow-x: hidden; }
+}
+
+@media (max-width: 560px) {
+  /* Buttons keep their icons but drop long labels so nothing gets clipped. */
+  .btn-github-action { padding: 0 0.6rem; font-size: 12px; }
+  .conn-status-text { display: none; }
+  .chat-side { min-width: 0; }
+  .welcome-card { padding: 1.15rem; border-radius: 12px; }
+  .preview-run { flex: 1 0 auto; }
+}
+
+/* ── Respect users who ask for less motion ──────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ── Post-audit polish ──────────────────────────────────────────────── */
+/* Icons were butting straight up against their labels ("▶Run app"). */
+.preview-run, .btn-github-action, .btn-open, .preview-external {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+/* Explorer filenames were too dim against the navy sidebar to read comfortably. */
+.files-sidebar .filetree-name,
+.files-sidebar .filetree-item {
+  color: rgba(245, 240, 225, 0.88);
+}
+.files-sidebar .filetree-item:hover .filetree-name { color: #fff; }
+.files-sidebar .filetree-item.active .filetree-name { color: var(--gold); }
+
+/* ── Connection banner ──────────────────────────────────────────────────
+   A bare "Disconnected" badge gave no cause and no way out. This explains
+   the rejection in plain language and offers a retry.                     */
+.conn-banner {
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 12px 16px;
+  background: #3a2416; border-bottom: 1px solid #6b4423;
+  color: #f5d9b8; font-size: 13px;
+}
+.conn-banner-icon { font-size: 16px; line-height: 1.3; flex-shrink: 0; }
+.conn-banner-body { flex: 1; min-width: 0; }
+.conn-banner-body strong { display: block; font-size: 13px; color: #ffce8a; margin-bottom: 2px; }
+.conn-banner-body p { margin: 0; line-height: 1.5; }
+.conn-banner-detail { margin-top: 4px !important; opacity: 0.8; font-size: 12px; }
+.conn-banner-detail code {
+  background: rgba(0,0,0,0.3); padding: 1px 5px; border-radius: 3px;
+  font-size: 12px; color: #ffb86c;
+}
+.conn-banner-actions { display: flex; gap: 8px; flex-shrink: 0; align-items: center; }
+@media (max-width: 720px) {
+  .conn-banner { flex-wrap: wrap; }
+  .conn-banner-actions { width: 100%; justify-content: flex-end; }
+}

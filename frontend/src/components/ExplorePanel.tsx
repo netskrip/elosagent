@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
+import { useT } from '../i18n';
 
 interface ExploreProgress {
   phase: string;
@@ -29,6 +30,7 @@ interface Props {
 }
 
 export default function ExplorePanel({ socket, workspacePath }: Props) {
+  const t = useT();
   const [exploring, setExploring] = useState(false);
   const [progress, setProgress] = useState<ExploreProgress | null>(null);
   const [result, setResult] = useState<ExploreResult | null>(null);
@@ -139,9 +141,9 @@ export default function ExplorePanel({ socket, workspacePath }: Props) {
 
         {!exploring && !result && !error && (
           <div className="explore-empty">
-            <span className="explore-empty-icon">🔍</span>
-            <p>Klik <strong>Explore</strong> untuk scan codebase</p>
-            <p className="explore-hint">Agent akan explore file, detect stack, dan build overview — tanpa LLM, tanpa token.</p>
+            <span className="explore-empty-icon" aria-hidden="true">🔍</span>
+            <p>{t('explore.click')} <strong>Explore</strong> {t('explore.toScan')}</p>
+            <p className="explore-hint">{t('explore.desc')}</p>
           </div>
         )}
       </div>

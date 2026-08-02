@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useT } from '../i18n';
 
 interface FileNode {
   name: string;
@@ -15,23 +16,25 @@ interface Props {
 }
 
 export default function FileTree({ nodes, depth = 0, onFileSelect, selectedFile }: Props) {
+  const t = useT();
   if (nodes.length === 0) {
-    return <div className="filetree-empty">Open a workspace to see files</div>;
+    return <div className="filetree-empty">{depth === 0 ? t('tree.empty') : t('tree.emptyDir')}</div>;
   }
 
-  return (
-    <div className="filetree">
-      {nodes.map((node) => (
-        <FileTreeNode
-          key={node.path}
-          node={node}
-          depth={depth}
-          onFileSelect={onFileSelect}
-          selectedFile={selectedFile}
-        />
-      ))}
-    </div>
-  );
+  const inner = nodes.map((node) => (
+    <FileTreeNode
+      key={node.path}
+      node={node}
+      depth={depth}
+      onFileSelect={onFileSelect}
+      selectedFile={selectedFile}
+    />
+  ));
+
+  // Only the outermost list carries the tree role; nested levels are groups.
+  return depth === 0
+    ? <div className="filetree" role="tree" aria-label={t('panel.explorer')}>{inner}</div>
+    : <div className="filetree" role="group">{inner}</div>;
 }
 
 function FileTreeNode({ node, depth, onFileSelect, selectedFile }: {
@@ -52,24 +55,29 @@ function FileTreeNode({ node, depth, onFileSelect, selectedFile }: {
     }
   };
 
-  // Ikon berdasarkan ekstensi file
+  // Icon based on the file extension
   const fileIcon = getFileIcon(node.name);
 
   return (
     <div className="filetree-node-container">
-      <div
+      {/* A real <button> so it's tabbable and gets the global focus ring. */}
+      <button
+        type="button"
+        role="treeitem"
+        aria-selected={isSelected}
+        aria-expanded={isDir ? expanded : undefined}
         className={`filetree-item ${isDir ? 'directory' : 'file'} ${isSelected ? 'selected' : ''}`}
         style={{ paddingLeft: 12 + depth * 16 }}
         onClick={handleClick}
         title={node.path}
       >
         {isDir && (
-          <span className="filetree-chevron">{expanded ? '▾' : '▸'}</span>
+          <span className="filetree-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
         )}
-        {!isDir && <span className="filetree-chevron filetree-chevron-spacer" />}
-        <span className="filetree-icon">{isDir ? (expanded ? '📂' : '📁') : fileIcon}</span>
+        {!isDir && <span className="filetree-chevron filetree-chevron-spacer" aria-hidden="true" />}
+        <span className="filetree-icon" aria-hidden="true">{isDir ? (expanded ? '📂' : '📁') : fileIcon}</span>
         <span className={`filetree-name ${isDir ? 'filetree-dirname' : ''}`}>{node.name}</span>
-      </div>
+      </button>
 
       {isDir && expanded && node.children && (
         <FileTree

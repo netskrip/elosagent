@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useT } from '../i18n';
 
 // ── Commit & Push modal ────────────────────────────
 // Lists staged changes, lets user write a commit message,
@@ -46,6 +47,7 @@ const KIND_LABEL: Record<string, { letter: string; cls: string; label: string }>
 };
 
 export default function CommitModal({ owner, repo, branch, onClose, onCommitted }: Props) {
+  const t = useT();
   const [buffer, setBuffer] = useState<StagingBuffer | null>(null);
   const [message, setMessage] = useState('');
   const [newBranch, setNewBranch] = useState('');
@@ -259,7 +261,7 @@ export default function CommitModal({ owner, repo, branch, onClose, onCommitted 
         {conflicts.length > 0 && (
           <div className="conflict-box">
             <div className="conflict-title">⚠️ Conflict — {conflicts.length} file(s) changed on remote</div>
-            <div className="conflict-hint">Tidak ada auto-merge. Pilih per file:</div>
+            <div className="conflict-hint">{t('commit.noAutoMerge')}</div>
             {conflicts.map((c) => (
               <div key={c.path} className="conflict-item">
                 <div className="conflict-path">{c.path}</div>

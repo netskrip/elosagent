@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useT } from '../i18n';
 
 // ── GitHub Connect + Repo Browser ──────────────────
 // Modal flow: Connect (paste PAT) → Select Repository → Open as workspace.
@@ -32,12 +33,25 @@ interface Repo {
 
 type Screen = 'connect' | 'repos';
 
+interface DeviceFlowInfo {
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
 export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
+  const t = useT();
   const [screen, setScreen] = useState<Screen>('connect');
   const [token, setToken] = useState('');
   const [auth, setAuth] = useState<GitHubAuth | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  // Device Flow state
+  const [deviceAvailable, setDeviceAvailable] = useState(false);
+  const [deviceFlow, setDeviceFlow] = useState<DeviceFlowInfo | null>(null);
+  const [deviceStatus, setDeviceStatus] = useState<'idle' | 'waiting' | 'authorized' | 'expired' | 'denied'>('idle');
 
   // Repo list
   const [repos, setRepos] = useState<Repo[]>([]);
@@ -59,7 +73,59 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
         }
       })
       .catch(() => {});
+    fetch('/api/github/device/available')
+      .then((r) => r.json())
+      .then((data) => setDeviceAvailable(!!data.available))
+      .catch(() => {});
   }, []);
+
+  // ── Device Flow ──────────────────────────────────
+  const startDeviceFlow = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await fetch('/api/github/device/start', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) { setError(data.error || 'Device Flow failed'); return; }
+      setDeviceFlow({
+        userCode: data.userCode,
+        verificationUri: data.verificationUri,
+        expiresIn: data.expiresIn,
+        interval: data.interval,
+      });
+      setDeviceStatus('waiting');
+      pollDeviceFlow(data.interval || 5);
+    } catch (err: any) {
+      setError(err.message || 'Device Flow failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const pollDeviceFlow = (intervalSec: number) => {
+    const poll = async () => {
+      try {
+        const res = await fetch('/api/github/device/poll', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) { setError(data.error || 'Poll failed'); return; }
+        if (data.status === 'authorized') {
+          setDeviceStatus('authorized');
+          setAuth(data.auth);
+          setDeviceFlow(null);
+          setScreen('repos');
+          loadRepos();
+          return;
+        }
+        if (data.status === 'expired') { setDeviceStatus('expired'); setDeviceFlow(null); return; }
+        if (data.status === 'denied') { setDeviceStatus('denied'); setDeviceFlow(null); return; }
+        // pending → poll again
+        setTimeout(poll, intervalSec * 1000);
+      } catch (err: any) {
+        setError(err.message || 'Poll failed');
+      }
+    };
+    setTimeout(poll, intervalSec * 1000);
+  };
 
   const connect = async () => {
     if (!token.trim()) { setError('Paste your GitHub Personal Access Token'); return; }
@@ -178,6 +244,41 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
         {/* ── CONNECT SCREEN ─────────────────────── */}
         {screen === 'connect' && (
           <div className="github-connect">
+            {/* Device Flow (if configured) */}
+            {deviceAvailable && !deviceFlow && (
+              <div className="device-flow-box">
+                <div className="device-flow-title"><span aria-hidden="true">🍀</span> {t('github.orConnect')}</div>
+                <button
+                  className="btn btn-sm btn-github"
+                  onClick={startDeviceFlow}
+                  disabled={loading}
+                >
+                  {loading ? 'Starting...' : 'Connect with Device Flow'}
+                </button>
+              </div>
+            )}
+
+            {deviceFlow && (
+              <div className="device-flow-active">
+                <div className="device-flow-steps">
+                  <div className="device-flow-step">
+                    1. Buka <a href={deviceFlow.verificationUri} target="_blank" rel="noopener noreferrer">{deviceFlow.verificationUri}</a>
+                  </div>
+                  <div className="device-flow-step">
+                    2. Masukkan kode:
+                    <div className="device-code">{deviceFlow.userCode}</div>
+                  </div>
+                  <div className="device-flow-step">
+                    3. Tunggu konfirmasi... {deviceStatus === 'authorized' ? '✅' : '⏳'}
+                  </div>
+                </div>
+                {deviceStatus === 'expired' && <p className="welcome-error">Kode expired. Coba lagi.</p>}
+                {deviceStatus === 'denied' && <p className="welcome-error">Access denied.</p>}
+              </div>
+            )}
+
+            <div className="device-divider"><span>{t('github.orPat')}</span></div>
+
             <p className="github-hint">
               Paste your GitHub Personal Access Token to connect.
             </p>
@@ -197,7 +298,7 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
               <strong>Scope:</strong> <code>repo</code> (required)
               <br />
               <span className="github-fine-note">
-                Fine-grained token (<code>github_pat_</code>) juga bisa: permission{' '}
+                Fine-grained token (<code>github_pat_</code>) {t('github.alsoWorks')}{' '}
                 <code>Contents: Read and write</code> per repo.
               </span>
             </div>

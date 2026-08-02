@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
+import { useT, t as tr } from '../i18n';
 
 // ── Types ──────────────────────────────────────────
 export interface ToolCallDisplay {
@@ -7,6 +8,8 @@ export interface ToolCallDisplay {
   name: string;
   input: string;
   output?: string;
+  /** Untruncated output kept for the "show full output" toggle (UX_REPORT C5). */
+  fullOutput?: string;
   isError?: boolean;
 }
 
@@ -20,6 +23,8 @@ interface ChatMessage {
   timestamp?: number;
   model?: string;
   provider?: string;
+  /** Files the agent wrote/edited during this turn — drives the result card. */
+  filesChanged?: string[];
 }
 
 interface ChatSession {
@@ -67,13 +72,26 @@ function splitMessageSegments(text: string): MessageSegment[] {
     }
   };
   for (const line of lines) {
+    // Match a notification prefix: "[Harness] ..." possibly followed by chat
+    // text on the SAME line (the model sometimes writes "…saved.Baik, saya
+    // akan…"). Split the line: notification = prefix + until sentence-ish end;
+    // the remainder becomes chat so it doesn't get swallowed by the badge.
     const match = line.match(/^\s*\[(Harness|Context|Memory|System|Tool|Browser|Checkpoint|Error)\]\s*/i);
     if (match) {
       flushChat();
       const type = match[1].toLowerCase() as SystemNotificationType;
-      // Strip the [Tag] prefix — badge already shows it
-      const content = line.slice(match[0].length).trim();
-      segments.push({ kind: 'notif', notifType: type, text: content || line.trim() });
+      const rest = line.slice(match[0].length).trim();
+      // Notification text ends at the first sentence boundary followed by
+      // non-whitespace chat (e.g. "…saved.Baik" → notif "…saved.", chat "Baik").
+      const notifEnd = rest.search(/[.!?]\s*\S/);
+      if (notifEnd > 0) {
+        const notifText = rest.slice(0, notifEnd + 1).trim();
+        const chatRest = rest.slice(notifEnd + 1).trim();
+        segments.push({ kind: 'notif', notifType: type, text: notifText || line.trim() });
+        if (chatRest) chatBuffer.push(chatRest);
+      } else {
+        segments.push({ kind: 'notif', notifType: type, text: rest || line.trim() });
+      }
     } else {
       chatBuffer.push(line);
     }
@@ -113,11 +131,17 @@ export interface FileChange {
 interface Props {
   socket: Socket | null;
   workspaceOpen: boolean;
+  /** Live socket connection state. Emits are silently dropped without it. */
+  connected?: boolean;
   providerVersion?: number;
   onToolCallsChange?: (calls: ToolCallDisplay[]) => void;
   onToolsRunning?: () => void;
   onFileChanged?: (change: FileChange) => void;
   onFileAboutToChange?: (path: string) => void;
+  /** UX_REPORT R2: clicking a file chip opens it in the Code tab. */
+  onOpenFile?: (path: string) => void;
+  /** UX_REPORT R3: the result card's primary action — no "go start a server". */
+  onOpenPreview?: () => void;
 }
 
 let sessionCounter = 0;
@@ -128,14 +152,27 @@ function newSessionName(sessions: ChatSession[]): string {
 
 const MAX_TEXTAREA_LINES = 5;
 
-export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, onToolCallsChange, onToolsRunning, onFileChanged, onFileAboutToChange }: Props) {
+// Find the LAST assistant message that is still streaming (done:false).
+// System notifications / errors are appended as done:true assistant messages —
+// appending to those would orphan the real streaming bubble.
+function findLiveAssistant(prev: ChatMessage[]): number {
+  for (let i = prev.length - 1; i >= 0; i--) {
+    if (prev[i].role === 'assistant' && !prev[i].done) return i;
+  }
+  return -1;
+}
+
+export default function ChatPanel({ socket, workspaceOpen, connected = true, providerVersion = 0, onToolCallsChange, onToolsRunning, onFileChanged, onFileAboutToChange, onOpenFile, onOpenPreview }: Props) {
+  const t = useT();
   const [sessions, setSessions] = useState<ChatSession[]>([{ id: newSessionId(), name: 'Chat 1', messages: [], allToolCalls: [] }]);
   const [activeSessionId, setActiveSessionId] = useState(sessions[0].id);
   const activeSessionRef = useRef(activeSessionId);
   activeSessionRef.current = activeSessionId;
   const [input, setInput] = useState('');
   const [waiting, setWaiting] = useState(false);
-  const [status, setStatus] = useState('Thinking');
+  const waitingRef = useRef(false);
+  waitingRef.current = waiting;
+  const [status, setStatus] = useState(tr('chat.thinking'));
   const [elapsed, setElapsed] = useState(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -155,6 +192,8 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
   const [autoScroll, setAutoScroll] = useState(true);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const isAutoScrolling = useRef(false);
+  const stopFallbackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [resumeOffer, setResumeOffer] = useState(false); // interrupted turn can be resumed
 
   // Derive active session messages
   const activeSession = sessions.find(s => s.id === activeSessionId);
@@ -169,11 +208,11 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
     const sid = activeSessionRef.current;
     setSessions(prev => prev.map(s => s.id === sid ? { ...s, allToolCalls: [...s.allToolCalls, tc] } : s));
   };
-  const updateToolCall = (id: string, output: string, isError: boolean) => {
+  const updateToolCall = (id: string, output: string, isError: boolean, fullOutput?: string) => {
     const sid = activeSessionRef.current;
     setSessions(prev => prev.map(s => s.id === sid ? {
       ...s,
-      allToolCalls: s.allToolCalls.map(tc => tc.id === id ? { ...tc, output, isError } : tc)
+      allToolCalls: s.allToolCalls.map(tc => tc.id === id ? { ...tc, output, fullOutput: fullOutput ?? output, isError } : tc)
     } : s));
   };
 
@@ -242,11 +281,12 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
     if (!socket) return;
 
     const onToken = (token: string) => {
-      setStatus('Responding');
+      setStatus(tr('chat.responding'));
       updateMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (last?.role === 'assistant') return [...prev.slice(0, -1), { ...last, text: (last.text ?? '') + token }];
-        return prev;
+        const idx = findLiveAssistant(prev);
+        if (idx < 0) return prev;
+        const last = prev[idx];
+        return [...prev.slice(0, idx), { ...last, text: (last.text ?? '') + token }, ...prev.slice(idx + 1)];
       });
     };
 
@@ -260,44 +300,63 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
         onFileAboutToChange?.(String(data.input.path));
       }
       updateMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (last?.role === 'assistant') return [...prev.slice(0, -1), { ...last, toolCalls: [...last.toolCalls, tc] }];
-        return prev;
+        const idx = findLiveAssistant(prev);
+        if (idx < 0) return prev;
+        const last = prev[idx];
+        return [...prev.slice(0, idx), { ...last, toolCalls: [...last.toolCalls, tc] }, ...prev.slice(idx + 1)];
       });
     };
 
     const onToolResult = (data: { id: string; content: string; isError: boolean }) => {
       const truncated = data.content.length > 500 ? data.content.slice(0, 500) + `\n... (${data.content.length - 500} more chars)` : data.content;
-      updateToolCall(data.id, truncated, data.isError);
+      updateToolCall(data.id, truncated, data.isError, data.content);
       updateMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (!last || last.role !== 'assistant') return prev;
-        const updated = { ...last, toolCalls: last.toolCalls.map(tc => tc.id === data.id ? { ...tc, output: truncated, isError: data.isError } : tc) };
-        // Detect file changes for diff view
+        const idx = findLiveAssistant(prev);
+        if (idx < 0) return prev;
+        const last = prev[idx];
+        const updated: ChatMessage = { ...last, toolCalls: last.toolCalls.map(tc => tc.id === data.id ? { ...tc, output: truncated, fullOutput: data.content, isError: data.isError } : tc) };
+        // Detect file changes for the diff view AND the end-of-turn result card
         const tc = last.toolCalls.find(t => t.id === data.id);
         if (tc && !data.isError && (tc.name === 'write_file' || tc.name === 'edit_file')) {
           try {
             const inp = JSON.parse(tc.input);
+            if (inp.path) {
+              const prevFiles = updated.filesChanged || [];
+              if (!prevFiles.includes(inp.path)) updated.filesChanged = [...prevFiles, inp.path];
+            }
             onFileChanged?.({ path: inp.path, action: tc.name === 'write_file' ? 'write' : 'edit' });
           } catch { /* ignore */ }
         }
-        return [...prev.slice(0, -1), updated];
+        return [...prev.slice(0, idx), updated, ...prev.slice(idx + 1)];
       });
     };
 
     const onDone = () => {
-      updateMessages((prev) => { const last = prev[prev.length - 1]; if (last?.role === 'assistant') return [...prev.slice(0, -1), { ...last, done: true }]; return prev; });
+      if (stopFallbackRef.current) { clearTimeout(stopFallbackRef.current); stopFallbackRef.current = null; }
+      updateMessages((prev) => {
+        const idx = findLiveAssistant(prev);
+        if (idx < 0) return prev;
+        const last = prev[idx];
+        return [...prev.slice(0, idx), { ...last, done: true }, ...prev.slice(idx + 1)];
+      });
+      setWaiting(false);
+    };
+
+    // Backend confirmed the agent loop was aborted → safe to accept new input.
+    // (A prior 'chat:done'/'chat:error' may already have cleared waiting.)
+    const onStopped = () => {
+      if (stopFallbackRef.current) { clearTimeout(stopFallbackRef.current); stopFallbackRef.current = null; }
       setWaiting(false);
     };
 
     const onError = (msg: string) => {
+      if (stopFallbackRef.current) { clearTimeout(stopFallbackRef.current); stopFallbackRef.current = null; }
       // Close any in-flight assistant message
       updateMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (last?.role === 'assistant' && !last.done) {
-          return [...prev.slice(0, -1), { ...last, done: true, stopped: true }];
-        }
-        return prev;
+        const idx = findLiveAssistant(prev);
+        if (idx < 0) return prev;
+        const last = prev[idx];
+        return [...prev.slice(0, idx), { ...last, done: true, stopped: true }, ...prev.slice(idx + 1)];
       });
       // Render error as system notification (same style as harness)
       updateMessages((prev) => [...prev, {
@@ -309,7 +368,14 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
     };
 
     const onUsage = (u: any) => setUsage(u);
-    const onHistory = (msgs: ChatMessage[]) => { updateMessages(() => msgs); };
+    const onResumeState = (data: { hasResume: boolean }) => {
+      setResumeOffer(!!data?.hasResume);
+    };
+    const onHistory = (msgs: ChatMessage[]) => {
+      // Don't let a stale history snapshot clobber live streaming state.
+      if (waitingRef.current) return;
+      updateMessages(() => msgs);
+    };
     const onToolsHistory = (tools: ToolCallDisplay[]) => {
       if (tools.length > 0) {
         const sid = activeSessionRef.current;
@@ -324,6 +390,25 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
       }]);
     };
 
+    // Sub-agent executed a tool — reflect it on the open spawn_subagent entry
+    // so the user sees the delegated work (opencode-style), instead of raw
+    // "\n ↳ read_file" noise dumped into the chat text.
+    const onSubagentProgress = (toolName: string) => {
+      setStatus(`🤖 subagent: ${toolName.replace('subagent: ', '')} ⟳`);
+      updateMessages((prev) => {
+        const idx = findLiveAssistant(prev);
+        if (idx < 0) return prev;
+        const last = prev[idx];
+        const updated = {
+          ...last,
+          toolCalls: last.toolCalls.map(tc => tc.name === 'spawn_subagent'
+            ? { ...tc, output: `🤖 Delegated: ${tc.input.slice(0, 120)}...\n→ running ${toolName.replace('subagent: ', '')}...` }
+            : tc),
+        };
+        return [...prev.slice(0, idx), updated, ...prev.slice(idx + 1)];
+      });
+    };
+
     socket.emit('chat:get-history');
     socket.emit('tools:get-history');
     socket.on('chat:token', onToken);
@@ -331,33 +416,61 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
     socket.on('chat:tool-result', onToolResult);
     socket.on('chat:done', onDone);
     socket.on('chat:error', onError);
+    socket.on('chat:stopped', onStopped);
     socket.on('chat:usage', onUsage);
     socket.on('chat:history', onHistory);
+    socket.on('chat:resume-state', onResumeState);
     socket.on('chat:system-notification', onSystemNotification);
+    socket.on('chat:subagent-progress', onSubagentProgress);
     socket.on('tools:history', onToolsHistory);
-    return () => { socket.off('chat:token', onToken); socket.off('chat:tool-start', onToolStart); socket.off('chat:tool-result', onToolResult); socket.off('chat:done', onDone); socket.off('chat:error', onError); socket.off('chat:usage', onUsage); socket.off('chat:history', onHistory); socket.off('chat:system-notification', onSystemNotification); socket.off('tools:history', onToolsHistory); };
+    return () => { socket.off('chat:token', onToken); socket.off('chat:tool-start', onToolStart); socket.off('chat:tool-result', onToolResult); socket.off('chat:done', onDone); socket.off('chat:error', onError); socket.off('chat:stopped', onStopped); socket.off('chat:usage', onUsage); socket.off('chat:history', onHistory); socket.off('chat:resume-state', onResumeState); socket.off('chat:system-notification', onSystemNotification); socket.off('chat:subagent-progress', onSubagentProgress); socket.off('tools:history', onToolsHistory); };
   }, [socket]);
 
   // ── Send ───────────────────────────────────────────
   const sendText = (text: string) => {
     if (!text || !socket || waiting) return;
+    // Belt and braces: without a live socket the emit below is swallowed and
+    // the user is left staring at a spinner that never resolves.
+    if (!connected) {
+      updateMessages((prev) => [...prev, { role: 'assistant', text: `[Error] ${tr('conn.reasonDown')}`, toolCalls: [], done: true, timestamp: Date.now() }]);
+      return;
+    }
+    if (!workspaceOpen) {
+      updateMessages((prev) => [...prev, { role: 'assistant', text: `[Error] ${tr('chat.openWorkspaceFirst')}`, toolCalls: [], done: true, timestamp: Date.now() }]);
+      return;
+    }
     const now = Date.now();
     updateMessages((prev) => [...prev,
       { role: 'user', text, toolCalls: [], done: true, timestamp: now, model: currentModel, provider: providerName },
       { role: 'assistant', text: null, toolCalls: [], done: false, timestamp: now, model: currentModel, provider: providerName },
     ]);
     socket.emit('chat:message', text);
-    setStatus('Thinking');
+    setStatus(tr('chat.thinking'));
     setWaiting(true);
   };
+
+  // UX_REPORT #5: guards Enter-to-send and the send button with the same rule.
+  const canSend = input.trim().length > 0 && !!socket && connected && !waiting;
 
   const handleSend = () => { const text = input.trim(); if (!text || !socket || waiting) return; sendText(text); setInput(''); };
 
   const handleStop = () => {
     if (!socket || !waiting) return;
+    // Mark the message as stopping (optimistic UI). The input stays disabled
+    // until the backend confirms via 'chat:stopped' — otherwise the user could
+    // send a new message while the agent loop is still tearing down.
     socket.emit('chat:stop');
-    updateMessages((prev) => { const last = prev[prev.length - 1]; if (last?.role === 'assistant') return [...prev.slice(0, -1), { ...last, done: true, stopped: true }]; return prev; });
-    setWaiting(false);
+    setStatus(tr('chat.stopping'));
+    updateMessages((prev) => {
+      const idx = findLiveAssistant(prev);
+      if (idx < 0) return prev;
+      const last = prev[idx];
+      return [...prev.slice(0, idx), { ...last, done: true, stopped: true }, ...prev.slice(idx + 1)];
+    });
+    // Safety net: if the confirmation never arrives (socket hiccup), force the
+    // UI back to idle so the user isn't stuck waiting forever.
+    if (stopFallbackRef.current) clearTimeout(stopFallbackRef.current);
+    stopFallbackRef.current = setTimeout(() => setWaiting(false), 3000);
   };
 
   // ── Continue after stop ── send "continue" as new message
@@ -365,12 +478,46 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
   // so sending "continue" makes the agent pick up where it left off.
   const handleContinue = (msgIndex: number) => {
     if (!socket || waiting) return;
+    if (!workspaceOpen) return;
     const stoppedMsg = messages[msgIndex];
     const partialText = stoppedMsg?.text || '';
     const continuePrompt = partialText
       ? `Continue from where you left off. Your last partial response was: "${partialText.slice(-200)}"`
       : 'Continue from where you left off.';
+    // Show the last tool the agent was working on, so the user has context
+    // about what "continue" will resume.
+    const lastTool = activeToolCalls[activeToolCalls.length - 1];
+    const lastToolDesc = lastTool ? `${lastTool.name}${lastTool.input ? `(${String(safeParse(lastTool.input)?.path || String(safeParse(lastTool.input)?.command || '').slice(0, 40) || '').slice(0, 40)})` : ''}` : '';
+    updateMessages((prev) => [...prev, {
+      role: 'assistant' as const,
+      text: lastToolDesc ? `[Harness] ${tr('chat.resumingFromTool', { tool: lastToolDesc })}` : `[Harness] ${tr('chat.resuming')}`,
+      toolCalls: [], done: true, timestamp: Date.now(),
+    }]);
     sendText(continuePrompt);
+  };
+
+  // ── Resume interrupted turn (after disconnect/reconnect) ──
+  // The backend kept the full conversation (with the interrupted request still
+  // attached); chat:resume makes the agent continue it in place — no re-typing.
+  const handleResume = () => {
+    if (!socket || waiting) return;
+    if (!workspaceOpen) return;
+    setResumeOffer(false);
+    setStatus(tr('chat.resuming'));
+    setWaiting(true);
+    const lastTool = activeToolCalls[activeToolCalls.length - 1];
+    const lastToolDesc = lastTool ? `${lastTool.name}(${String(safeParse(lastTool.input)?.path || String(safeParse(lastTool.input)?.command || '').slice(0, 40) || '').slice(0, 40)})` : '';
+    updateMessages((prev) => [...prev,
+      { role: 'assistant', text: lastToolDesc ? `[Harness] ${tr('chat.resumingFromTool', { tool: lastToolDesc })}` : `[Harness] ${tr('chat.resuming')}`, toolCalls: [], done: true, timestamp: Date.now() },
+      { role: 'assistant', text: null, toolCalls: [], done: false, timestamp: Date.now() },
+    ]);
+    socket.emit('chat:resume');
+  };
+
+  const handleResumeDismiss = () => {
+    if (!socket) return;
+    setResumeOffer(false);
+    socket.emit('chat:resume-dismiss');
   };
 
   // ── Session management ─────────────────────────────
@@ -411,7 +558,7 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
     const editNow = Date.now();
     updateMessages((prev) => [...prev.slice(0, msgIndex), { role: 'user', text, toolCalls: [], done: true, timestamp: editNow }, { role: 'assistant', text: null, toolCalls: [], done: false, timestamp: editNow }]);
     socket.emit('chat:edit', { userIndex, text });
-    setEditingIndex(null); setEditText(''); setStatus('Thinking'); setWaiting(true);
+    setEditingIndex(null); setEditText(''); setStatus(tr('chat.thinking')); setWaiting(true);
   };
 
   // ── Clear chat ──────────────────────────────────────
@@ -441,16 +588,16 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
           <div key={s.id} className={`chat-session-tab ${s.id === activeSessionId ? 'active' : ''}`} onClick={() => switchSession(s.id)}>
             <span>{s.name}</span>
             {sessions.length > 1 && (
-              <button className="chat-session-close" onClick={(e) => { e.stopPropagation(); removeSession(s.id); }} title="Close">✕</button>
+              <button type="button" className="chat-session-close" onClick={(e) => { e.stopPropagation(); removeSession(s.id); }} title={t('chat.closeChat')} aria-label={`${t('chat.closeChat')}: ${s.name}`}><span aria-hidden="true">✕</span></button>
             )}
           </div>
         ))}
-        <button className="chat-session-add" onClick={addSession} title="New chat">+</button>
+        <button type="button" className="chat-session-add" onClick={addSession} title={t('chat.newChat')} aria-label={t('chat.newChat')}>+</button>
         {messages.length > 0 && (
-          <button className="chat-session-clear" onClick={clearCurrentChat} title="Clear current chat">🗑</button>
+          <button type="button" className="chat-session-clear" onClick={clearCurrentChat} title={t('chat.clearChat')} aria-label={t('chat.clearChat')}><span aria-hidden="true">🗑</span></button>
         )}
         {sessions.length > 1 && (
-          <button className="chat-session-clear" onClick={clearAllSessions} title="Close all & start fresh">✕✕</button>
+          <button type="button" className="chat-session-clear" onClick={clearAllSessions} title={t('chat.clearAll')} aria-label={t('chat.clearAll')}><span aria-hidden="true">✕✕</span></button>
         )}
         {/* Provider + model badge */}
         {currentModel && (
@@ -462,11 +609,19 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
       </div>
 
       <div className="chat-messages" ref={chatScrollRef} onScroll={handleScroll}>
+        {resumeOffer && !waiting && (
+          <div className="chat-resume-banner">
+            <span className="chat-resume-icon" aria-hidden="true">⏸️</span>
+            <span className="chat-resume-text">{t('chat.resumeText')}</span>
+            <button type="button" className="btn-resend chat-resume-btn" onClick={handleResume}><span aria-hidden="true">▶</span> {t('chat.resume')}</button>
+            <button type="button" className="btn btn-sm btn-ghost chat-resume-dismiss" onClick={handleResumeDismiss}>{t('chat.dismiss')}</button>
+          </div>
+        )}
         {messages.length === 0 && (
           <div className="chat-empty-state">
-            <div className="chat-empty-logo">⚡</div>
-            <div className="chat-empty-title">ElosAgent</div>
-            <div className="chat-empty-hint">Tulis pesan ke Elos...</div>
+            <div className="chat-empty-logo" aria-hidden="true">⚡</div>
+            <h2 className="chat-empty-title">{t('app.name')}</h2>
+            <p className="chat-empty-hint">{t('chat.emptyHint')}</p>
           </div>
         )}
         {messages.map((msg, i) => {
@@ -498,7 +653,7 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
               );
             }
 
-            // Mixed notifs + chat content
+            // Mixed notifs + chat content → notif lines on top, chat bubble below
             if (hasNotifs && hasChatContent) {
               const chatText = segments.filter(s => s.kind === 'chat').map(s => s.text).join('\n\n');
               return (
@@ -517,16 +672,21 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
                     return null;
                   })}
                   <div className="chat-row chat-row-assistant">
-                    <div className="chat-avatar chat-avatar-assistant" title="Agent">⚡</div>
+                    <div className="chat-avatar chat-avatar-assistant" title={t('chat.agent')} aria-hidden="true">⚡</div>
                     <div className="chat-msg assistant">
                       <div className="chat-role">
-                        <span className="chat-role-label">Agent</span>
+                        <span className="chat-role-label">{t('chat.agent')}</span>
                         {msg.model && <span className="chat-model-tag">{msg.provider && <span className="chat-model-provider">{msg.provider}</span>}{msg.model}</span>}
                         {msg.timestamp && <span className="chat-role-time">{formatTime(msg.timestamp)}</span>}
                       </div>
                       <div className="chat-text">{renderMarkdown(chatText)}</div>
-                      {msg.stopped && <div className="chat-stopped-note">⚠️ Dihentikan oleh pengguna<button className="btn-resend" onClick={() => handleContinue(i)} style={{ marginLeft: 8 }}>▶ Lanjutkan</button></div>}
-                      {msg.error && <div className="chat-error-wrap"><div className="chat-error">{msg.error}</div><button className="btn-resend" onClick={() => handleContinue(i)}>🔄 Lanjutkan</button></div>}
+                      <ResultCard msg={msg} onOpenFile={onOpenFile} onOpenPreview={onOpenPreview} />
+                      {!msg.done && <div className="chat-thinking"><span className="thinking-dot">.</span><span className="thinking-dot">.</span><span className="thinking-dot">.</span></div>}
+                      {/* UX_REPORT R1–R3: the answer ends in a tangible artifact, not homework. */}
+                    <ResultCard msg={msg} onOpenFile={onOpenFile} onOpenPreview={onOpenPreview} />
+
+                    {msg.stopped && <div className="chat-stopped-note"><span aria-hidden="true">⚠️</span> {t('chat.stoppedByUser')}<button type="button" className="btn-resend" onClick={() => handleContinue(i)} style={{ marginLeft: 8 }}><span aria-hidden="true">▶</span> {t('chat.continue')}</button></div>}
+                      {msg.error && <div className="chat-error-wrap"><div className="chat-error">{msg.error}</div><button type="button" className="btn-resend" onClick={() => handleContinue(i)}><span aria-hidden="true">🔄</span> {t('chat.continue')}</button></div>}
                     </div>
                   </div>
                 </div>
@@ -535,25 +695,31 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
           }
 
           // Normal messages (user or assistant without notification tags)
+          // Skip orphaned empty bubbles: assistant messages that are done,
+          // have no text and no tool calls are rendering artifacts from past
+          // races (e.g. a notification appended mid-stream) — hide them.
+          if (!isUser && msg.done && !msg.text && msg.toolCalls.length === 0 && !msg.error && !msg.stopped) {
+            return null;
+          }
           return (
             <div key={i} className={`chat-row ${isUser ? 'chat-row-user' : 'chat-row-assistant'}`}>
-              {!isUser && <div className="chat-avatar chat-avatar-assistant" title="Agent">⚡</div>}
+              {!isUser && <div className="chat-avatar chat-avatar-assistant" title={t('chat.agent')} aria-hidden="true">⚡</div>}
               <div className={`chat-msg ${msg.role}${msg.stopped ? ' stopped' : ''}`}>
                 <div className="chat-role">
-                  <span className="chat-role-label">{isUser ? 'You' : 'Agent'}</span>
+                  <span className="chat-role-label">{isUser ? t('chat.you') : t('chat.agent')}</span>
                   {msg.model && <span className="chat-model-tag">{msg.provider && <span className="chat-model-provider">{msg.provider}</span>}{msg.model}</span>}
                   {msg.timestamp && <span className="chat-role-time">{formatTime(msg.timestamp)}</span>}
-                  {isUser && editingIndex !== i && !waiting && <button className="chat-edit-btn" onClick={() => startEdit(i, msg.text || '')} title="Edit message">✎ Edit</button>}
+                  {isUser && editingIndex !== i && !waiting && <button type="button" className="chat-edit-btn" onClick={() => startEdit(i, msg.text || '')} title={t('chat.editMessage')}><span aria-hidden="true">✎</span> {t('chat.edit')}</button>}
                 </div>
                 {isUser && editingIndex === i ? (
                   <div className="chat-edit">
                     <textarea className="chat-edit-input" value={editText} onChange={(e) => setEditText(e.target.value)}
                       onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) submitEdit(i); if (e.key === 'Escape') cancelEdit(); }}
-                      autoFocus rows={3} />
+                      autoFocus rows={3} aria-label={t('chat.editMessage')} />
                     <div className="chat-edit-actions">
-                      <button className="btn btn-sm" onClick={() => submitEdit(i)} disabled={!editText.trim()}>Save &amp; Resend</button>
-                      <button className="btn btn-sm btn-ghost" onClick={cancelEdit}>Cancel</button>
-                      <span className="chat-edit-hint">⌘/Ctrl+Enter to save · Esc to cancel</span>
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => submitEdit(i)} disabled={!editText.trim()}>{t('chat.saveResend')}</button>
+                      <button type="button" className="btn btn-sm btn-ghost" onClick={cancelEdit}>{t('chat.cancel')}</button>
+                      <span className="chat-edit-hint">{t('chat.editHint')}</span>
                     </div>
                   </div>
                 ) : (
@@ -568,7 +734,7 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
                       return (
                         <div className="chat-choices">
                           {choices.map((choice, ci) => (
-                            <button key={ci} className="chat-choice-btn" onClick={() => sendText(choice)} title={choice}>
+                            <button type="button" key={ci} className="chat-choice-btn" onClick={() => sendText(choice)} title={choice}>
                               {choice}
                             </button>
                           ))}
@@ -576,30 +742,30 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
                       );
                     })()}
 
-                    {msg.stopped && <div className="chat-stopped-note">⚠️ Dihentikan oleh pengguna<button className="btn-resend" onClick={() => handleContinue(i)} style={{ marginLeft: 8 }}>▶ Lanjutkan</button></div>}
-                    {msg.error && <div className="chat-error-wrap"><div className="chat-error">{msg.error}</div><button className="btn-resend" onClick={() => handleContinue(i)}>🔄 Lanjutkan</button></div>}
+                    {msg.stopped && <div className="chat-stopped-note"><span aria-hidden="true">⚠️</span> {t('chat.stoppedByUser')}<button type="button" className="btn-resend" onClick={() => handleContinue(i)} style={{ marginLeft: 8 }}><span aria-hidden="true">▶</span> {t('chat.continue')}</button></div>}
+                    {msg.error && <div className="chat-error-wrap"><div className="chat-error">{msg.error}</div><button type="button" className="btn-resend" onClick={() => handleContinue(i)}><span aria-hidden="true">🔄</span> {t('chat.continue')}</button></div>}
                   </>
                 )}
               </div>
-              {isUser && <div className="chat-avatar chat-avatar-user" title="You">U</div>}
+              {isUser && <div className="chat-avatar chat-avatar-user" title={t('chat.you')} aria-hidden="true">U</div>}
             </div>
           );
         })}
         <div ref={bottomRef} />
         {!autoScroll && (
-          <button className="btn-autoscroll" onClick={() => setAutoScroll(true)}>↓ Auto-scroll</button>
+          <button type="button" className="btn-autoscroll" onClick={() => setAutoScroll(true)}><span aria-hidden="true">↓</span> {t('chat.autoscroll')}</button>
         )}
       </div>
 
       {waiting && (
-        <div className="working-bar" title="Klik untuk lihat detail di Tools panel">
+        <div className="working-bar" title={t('chat.workingTip')} role="status" aria-live="polite">
           <span className="working-spinner" />
-          <span className="working-icon">⚡</span>
+          <span className="working-icon" aria-hidden="true">⚡</span>
           <span className="working-text">{status}</span>
-          <span className="working-dots"><i>.</i><i>.</i><i>.</i></span>
+          <span className="working-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span>
           <span className="working-progress"><span className="working-progress-fill" /></span>
           <span className="working-time">{elapsed}s</span>
-          <button className="working-peek" onClick={() => onToolsRunning?.()}>▸ Lihat Tools</button>
+          <button type="button" className="working-peek" onClick={() => onToolsRunning?.()}><span aria-hidden="true">▸</span> {t('chat.seeTools')}</button>
         </div>
       )}
 
@@ -607,20 +773,80 @@ export default function ChatPanel({ socket, workspaceOpen, providerVersion = 0, 
 
       <div className="chat-input-wrap">
         <div className="chat-input-bar">
-          <textarea ref={textareaRef} className="chat-input" placeholder={!workspaceOpen ? 'Open a workspace first...' : waiting ? 'Agent is working...' : 'Tulis pesan ke Elos...'} value={input} rows={1}
+          {/* UX_REPORT #8: a real (visually hidden) label, not placeholder-as-label. */}
+          <label className="sr-only" htmlFor="elos-chat-input">{t('chat.label')}</label>
+          <textarea id="elos-chat-input" ref={textareaRef} className="chat-input" placeholder={!connected ? t('chat.placeholderDisconnected') : !workspaceOpen ? t('chat.placeholderNoWorkspace') : waiting ? t('chat.placeholderWorking') : t('chat.placeholder')} value={input} rows={1}
             onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key !== 'Enter' || e.shiftKey) return; e.preventDefault(); if (waiting) return; handleSend(); }}
             disabled={!workspaceOpen} />
-          {models.length > 0 && <select className="chat-model-select" value={currentModel} onChange={(e) => handleModelChange(e.target.value)} title="Model">{models.map(m => <option key={m} value={m}>{m}</option>)}</select>}
-          {waiting ? <button className="btn-stop" onClick={handleStop} title="Hentikan proses"><span className="btn-stop-icon" /></button>
-            : <button className="btn-send" onClick={handleSend} disabled={!workspaceOpen} title="Send"><span className="btn-send-icon">➤</span></button>}
+          {models.length > 0 && (
+            <>
+              <label className="sr-only" htmlFor="elos-model-select">{t('chat.model')}</label>
+              <select id="elos-model-select" className="chat-model-select" value={currentModel} onChange={(e) => handleModelChange(e.target.value)} title={t('chat.model')}>{models.map(m => <option key={m} value={m}>{m}</option>)}</select>
+            </>
+          )}
+          {waiting
+            ? <button type="button" className="btn-stop" onClick={handleStop} title={t('chat.stop')} aria-label={t('chat.stop')}><span className="btn-stop-icon" /></button>
+            /* UX_REPORT #5: send stays disabled (and dimmed) until there's real content. */
+            : <button type="button" className="btn-send" onClick={handleSend} disabled={!workspaceOpen || !canSend} title={t('chat.send')} aria-label={t('chat.send')}><span className="btn-send-icon" aria-hidden="true">➤</span></button>}
         </div>
-        <div className="input-hint">Elos akan menampilkan aktivitas &amp; kode secara langsung selagi bekerja.</div>
+        <p className="input-hint">{t('chat.hint')}</p>
       </div>
     </div>
   );
 }
 
+// ── Result card (UX_REPORT.md Part 3) ───────────────
+// When a turn finishes having touched files, show them as clickable chips plus
+// a one-click route to the running app — instead of a paragraph telling the
+// user to go start a dev server themselves.
+function ResultCard({ msg, onOpenFile, onOpenPreview }: {
+  msg: ChatMessage;
+  onOpenFile?: (path: string) => void;
+  onOpenPreview?: () => void;
+}) {
+  const t = useT();
+  const files = msg.filesChanged || [];
+  if (!msg.done || files.length === 0) return null;
+  const hasWeb = files.some(f => /\.html?$/i.test(f));
+  return (
+    <div className="result-card">
+      <div className="result-card-head">
+        <span className="result-card-title">
+          <span aria-hidden="true">✅</span> {t('result.title')}
+        </span>
+        <span className="result-card-count">{t('result.filesChanged', { n: files.length })}</span>
+      </div>
+      <div className="result-files">
+        {files.map(f => {
+          const name = f.split(/[\\/]/).pop() || f;
+          return (
+            <button
+              type="button"
+              key={f}
+              className="file-chip"
+              onClick={() => onOpenFile?.(f)}
+              title={t('result.openFile', { file: name })}
+            >
+              <span aria-hidden="true">📄</span> {name}
+            </button>
+          );
+        })}
+      </div>
+      {hasWeb && onOpenPreview && (
+        <button type="button" className="btn btn-primary btn-sm result-preview-btn" onClick={onOpenPreview}>
+          <span aria-hidden="true">▶</span> {t('result.openPreview')}
+        </button>
+      )}
+    </div>
+  );
+}
+
 // ── Choice detection ────────────────────────────────
+function safeParse(jsonStr: string): Record<string, unknown> {
+  try { return JSON.parse(jsonStr); }
+  catch { return {}; }
+}
+
 function stripMarkdown(s: string): string {
   return s.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1').replace(/__([^_]+)__/g, '$1').replace(/_([^_]+)_/g, '$1').replace(/`([^`]+)`/g, '$1').replace(/~~([^~]+)~~/g, '$1').trim();
 }

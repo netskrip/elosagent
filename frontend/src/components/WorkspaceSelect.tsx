@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import GitHubConnect from './GitHubConnect';
+import LanguageSwitcher from './LanguageSwitcher';
+import { useT } from '../i18n';
 
 interface Props {
   onWorkspaceOpened: (path: string) => void;
@@ -11,7 +13,17 @@ interface RecentWorkspace { path: string; name: string; openedAt: number; }
 
 const RECENT_PAGE_SIZE = 5;
 
+// UX_REPORT #6: the placeholder used to show a Windows path even on Unix.
+// Match the host OS so the example is always something the user could type.
+function samplePath(): string {
+  const ua = navigator.userAgent || '';
+  if (/Windows/i.test(ua)) return 'C:\\Users\\you\\projects\\my-app';
+  if (/Mac OS X|Macintosh/i.test(ua)) return '/Users/you/projects/my-app';
+  return '/home/you/projects/my-app';
+}
+
 export default function WorkspaceSelect({ onWorkspaceOpened, onGithubRepoOpened }: Props) {
+  const t = useT();
   const [path, setPath] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
@@ -22,6 +34,8 @@ export default function WorkspaceSelect({ onWorkspaceOpened, onGithubRepoOpened 
   // Recent workspaces
   const [recent, setRecent] = useState<RecentWorkspace[]>([]);
   const [recentPage, setRecentPage] = useState(0);
+  // UX_REPORT polish: deleting a recent entry now asks first (no silent loss).
+  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
 
   // Folder browser modal state
   const [browsing, setBrowsing] = useState(false);
@@ -48,17 +62,17 @@ export default function WorkspaceSelect({ onWorkspaceOpened, onGithubRepoOpened 
         body: JSON.stringify({ path: target.trim() }),
       });
       const data = await res.json();
-      if (!res.ok) { setError(data.error || 'Failed to open'); return; }
+      if (!res.ok) { setError(data.error || t('welcome.failedOpen')); return; }
       onWorkspaceOpened(target.trim());
     } catch (err: any) {
-      setError(err.message || 'Connection failed');
+      setError(err.message || t('welcome.connectionFailed'));
     } finally {
       setLoading(false);
     }
   };
 
-  const removeRecent = async (target: string, e: React.MouseEvent) => {
-    e.stopPropagation();
+  const removeRecent = async (target: string) => {
+    setConfirmRemove(null);
     try {
       const res = await fetch(`/api/workspace/recent?path=${encodeURIComponent(target)}`, { method: 'DELETE' });
       const data = await res.json();
@@ -98,101 +112,130 @@ export default function WorkspaceSelect({ onWorkspaceOpened, onGithubRepoOpened 
 
   return (
     <div className="welcome-screen">
-      <div className="welcome-card">
-        <div className="welcome-logo">ElosAgent</div>
-        <p className="welcome-tagline">Web IDE lokal — canggih, hemat token, gak perlu ngulang</p>
+      <main className="welcome-card">
+        <div className="welcome-topbar">
+          <LanguageSwitcher variant="light" />
+        </div>
+        {/* UX_REPORT #4: real heading structure — this is the page's <h1>. */}
+        <h1 className="welcome-logo">{t('app.name')}</h1>
+        <p className="welcome-tagline">{t('app.tagline')}</p>
 
-        <div className="welcome-section">
-          <label className="welcome-label">Select Project Folder</label>
+        <section className="welcome-section" aria-labelledby="ws-folder-heading">
+          <h2 id="ws-folder-heading" className="welcome-heading">{t('welcome.selectFolder')}</h2>
+          <label className="welcome-label" htmlFor="ws-path-input">{t('welcome.pathLabel')}</label>
           <div className="welcome-path-row">
             <input
+              id="ws-path-input"
               className="welcome-input"
-              placeholder="C:\Users\...\project"
+              placeholder={samplePath()}
               value={path}
               onChange={(e) => setPath(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && handleOpen()}
               autoFocus
             />
-            <button className="btn btn-browse" onClick={handleBrowse}>
-              Browse
+            <button type="button" className="btn btn-browse" onClick={handleBrowse}>
+              {t('welcome.browse')}
             </button>
           </div>
-          <p className="welcome-hint">
-            Click Browse to navigate, or paste the full path
-          </p>
-          {error && <p className="welcome-error">{error}</p>}
+          <p className="welcome-hint">{t('welcome.browseHint')}</p>
+          {error && <p className="welcome-error" role="alert">{error}</p>}
+          {/* UX_REPORT #6: filled accent styling so the primary action never reads as disabled. */}
           <button
-            className="btn btn-open"
+            type="button"
+            className="btn btn-primary btn-open"
             onClick={handleOpen}
             disabled={!path.trim() || loading}
           >
-            {loading ? 'Opening...' : 'Open Workspace'}
+            {loading ? t('welcome.opening') : t('welcome.open')}
           </button>
-        </div>
+        </section>
 
         {/* ── GitHub ─────────────────────────────── */}
-        <div className="welcome-section github-section">
-          <label className="welcome-label">Or work on GitHub</label>
+        <section className="welcome-section github-section" aria-labelledby="ws-github-heading">
+          <h2 id="ws-github-heading" className="welcome-heading">{t('welcome.orGithub')}</h2>
           <button
+            type="button"
             className="btn btn-github"
             onClick={() => setShowGithub(true)}
           >
-            🐙 Open GitHub Repository
+            <span aria-hidden="true">🐙</span> {t('welcome.openGithub')}
           </button>
-          <p className="welcome-hint">
-            Connect with a Personal Access Token, browse your repos, edit & commit — without cloning.
-          </p>
-        </div>
+          <p className="welcome-hint">{t('welcome.githubHint')}</p>
+        </section>
 
         {/* ── Recent workspaces ─────────────────────────── */}
         {recent.length > 0 && (
-          <div className="welcome-section recent-section">
-            <label className="welcome-label">Recent</label>
-            <div className="recent-list">
+          <section className="welcome-section recent-section" aria-labelledby="ws-recent-heading">
+            <h2 id="ws-recent-heading" className="welcome-heading">{t('welcome.recent')}</h2>
+            <ul className="recent-list">
               {pageItems.map((r) => (
-                <div
-                  key={r.path}
-                  className="recent-item"
-                  onClick={() => openPath(r.path)}
-                  title={r.path}
-                >
-                  <span className="recent-icon">📁</span>
-                  <span className="recent-info">
-                    <span className="recent-name">{r.name}</span>
-                    <span className="recent-path">{r.path}</span>
-                  </span>
-                  <button
-                    className="recent-remove"
-                    onClick={(e) => removeRecent(r.path, e)}
-                    title="Remove from recent"
-                  >
-                    ✕
-                  </button>
-                </div>
+                <li key={r.path} className="recent-row">
+                  {confirmRemove === r.path ? (
+                    <div className="recent-item recent-item-confirm">
+                      <span className="recent-confirm-text">{t('welcome.removeConfirm')}</span>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => removeRecent(r.path)}
+                      >{t('welcome.removeYes')}</button>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => setConfirmRemove(null)}
+                      >{t('welcome.removeNo')}</button>
+                    </div>
+                  ) : (
+                    <div className="recent-item">
+                      <button
+                        type="button"
+                        className="recent-open"
+                        onClick={() => openPath(r.path)}
+                        title={r.path}
+                      >
+                        <span className="recent-icon" aria-hidden="true">📁</span>
+                        <span className="recent-info">
+                          <span className="recent-name">{r.name}</span>
+                          <span className="recent-path">{r.path}</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="recent-remove"
+                        onClick={(e) => { e.stopPropagation(); setConfirmRemove(r.path); }}
+                        title={t('welcome.remove')}
+                        aria-label={`${t('welcome.remove')}: ${r.name}`}
+                      >
+                        <span aria-hidden="true">✕</span>
+                      </button>
+                    </div>
+                  )}
+                </li>
               ))}
-            </div>
+            </ul>
             {totalPages > 1 && (
               <div className="recent-pagination">
                 <button
+                  type="button"
                   className="btn btn-sm btn-ghost"
                   onClick={() => setRecentPage((p) => Math.max(0, p - 1))}
                   disabled={recentPage === 0}
                 >
-                  ← Prev
+                  {t('welcome.prev')}
                 </button>
                 <span className="recent-page-info">{recentPage + 1} / {totalPages}</span>
                 <button
+                  type="button"
                   className="btn btn-sm btn-ghost"
                   onClick={() => setRecentPage((p) => Math.min(totalPages - 1, p + 1))}
                   disabled={recentPage >= totalPages - 1}
                 >
-                  Next →
+                  {t('welcome.next')}
                 </button>
               </div>
             )}
-          </div>
+          </section>
         )}
-      </div>
+      </main>
 
       {/* ── GitHub connect modal ─────────────────── */}
       {showGithub && (
@@ -208,32 +251,34 @@ export default function WorkspaceSelect({ onWorkspaceOpened, onGithubRepoOpened 
       {/* ── Folder browser modal ─────────────────────── */}
       {browsing && (
         <div className="modal-overlay" onClick={() => setBrowsing(false)}>
-          <div className="modal-card fs-browser" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-card fs-browser" role="dialog" aria-modal="true" aria-label={t('welcome.selectFolderModal')} onClick={(e) => e.stopPropagation()}>
             <div className="modal-header">
-              <h2>Select Folder</h2>
-              <button className="modal-close" onClick={() => setBrowsing(false)}>✕</button>
+              <h2>{t('welcome.selectFolderModal')}</h2>
+              <button type="button" className="modal-close" onClick={() => setBrowsing(false)} aria-label={t('common.close')}>
+                <span aria-hidden="true">✕</span>
+              </button>
             </div>
 
-            <div className="fs-current">{currentDir || 'This PC'}</div>
+            <div className="fs-current">{currentDir || t('welcome.thisPc')}</div>
 
             <div className="fs-list">
               {parentDir !== null && (
-                <div className="fs-item fs-up" onClick={() => loadDir(parentDir)}>
-                  📁 ..
-                </div>
+                <button type="button" className="fs-item fs-up" onClick={() => loadDir(parentDir)}>
+                  <span aria-hidden="true">📁</span> ..
+                </button>
               )}
-              {dirs.length === 0 && <div className="fs-empty">(no subfolders)</div>}
+              {dirs.length === 0 && <div className="fs-empty">{t('welcome.noSubfolders')}</div>}
               {dirs.map((d) => (
-                <div key={d.path} className="fs-item" onClick={() => loadDir(d.path)}>
-                  📁 {d.name}
-                </div>
+                <button type="button" key={d.path} className="fs-item" onClick={() => loadDir(d.path)}>
+                  <span aria-hidden="true">📁</span> {d.name}
+                </button>
               ))}
             </div>
 
             <div className="fs-footer">
-              <span className="fs-selected" title={currentDir}>{currentDir || 'Select a drive'}</span>
-              <button className="btn btn-sm" onClick={handleSelectCurrent} disabled={!currentDir}>
-                Select This Folder
+              <span className="fs-selected" title={currentDir}>{currentDir || t('welcome.selectDrive')}</span>
+              <button type="button" className="btn btn-primary btn-sm" onClick={handleSelectCurrent} disabled={!currentDir}>
+                {t('welcome.selectThisFolder')}
               </button>
             </div>
           </div>

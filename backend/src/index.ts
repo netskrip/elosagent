@@ -3,13 +3,14 @@ import express from 'express';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import cors from 'cors';
-import { readdirSync, statSync, readFileSync, unlinkSync, existsSync, mkdirSync, writeFileSync } from 'fs';
-import { join, dirname } from 'path';
+import { randomUUID } from 'crypto';
+import { readdirSync, statSync, readFileSync, unlinkSync, existsSync, mkdirSync, writeFileSync, chmodSync, realpathSync } from 'fs';
+import { join, dirname, relative, resolve } from 'path';
 import { mkdir, writeFile } from 'fs/promises';
 import * as pty from 'node-pty';
 
 import { upsertProvider, listProviders, deleteProvider, activateProvider, setModel, getActiveProvider, isConfigured, loadPersisted } from './provider';
-import { runAgent } from './agent';
+import { runAgent, repairConversation } from './agent';
 import { loadRecent, addRecent, removeRecent, listRecent } from './recent';
 import { recordEvidence, listEvidence, listCandidates, approveCandidate, rejectCandidate, readActiveInstincts, listInstincts, retireInstinct, listRejected, consolidateInstincts } from './learning';
 import { stopAllServers, hookProcessCleanup } from './servers';
@@ -25,20 +26,109 @@ import {
   getCommitHistory, createBranch, deleteBranch, pullLatest, createPullRequest,
   resolveConflictKeepMine, resolveConflictKeepTheirs,
 } from './github';
-import { scanSecrets, groupFindings } from './secrets';
+import { scanSecrets, groupFindings, suggestGitignore } from './secrets';
+import {
+  deviceFlowStart, deviceFlowPoll, deviceFlowAvailable,
+  detectLfsPatterns, matchesLfs,
+} from './github';
 
 const app = express();
-app.use(cors());
 app.use(express.json({ limit: '10mb' }));
 
+// ── Security: origin allow-list + per-session token ──
+// The app is single-user and local, but ANY website the user visits could
+// otherwise connect to ws://localhost:7676 / call the REST API cross-origin
+// (socket.io CORS '*' + no auth) → full RCE from a drive-by page (STRESS_REPORT
+// #1, #6, #7). Mitigation:
+//   • REST + socket.io only accept requests from the known frontend origin(s).
+//   • A per-session token (generated at boot, shown in the UI) must be
+//     presented by the frontend on socket connect and as a REST header.
+const FRONTEND_ORIGINS: string[] = [
+  'http://localhost:3105',
+  'http://127.0.0.1:3105',
+  'http://localhost:5173', // vite fallback if someone runs it on default port
+  'http://127.0.0.1:5173',
+];
+// Optional: allow a custom frontend origin via env (e.g. LAN access).
+const envOrigin = process.env.ELOS_FRONTEND_ORIGIN;
+if (envOrigin) FRONTEND_ORIGINS.push(envOrigin);
+
+// Session token: random at boot. Frontend fetches /api/health/bootstrap to get
+// it, then sends it on every socket connect + REST request. Simpler & more
+// robust than a static env secret for a local single-user app.
+const SESSION_TOKEN = randomUUID().replace(/-/g, '').slice(0, 32);
+
+// Any loopback origin is accepted, on ANY port. Rationale: Vite silently falls
+// back to the next free port (3105 → 3106 → …) when the preferred one is busy,
+// which used to break the socket handshake with a bare "Disconnected" badge and
+// no explanation. A remote drive-by page cannot forge an Origin of localhost,
+// so the cross-site RCE this guard exists to stop is still blocked — and the
+// per-session token remains the real gate.
+const LOOPBACK_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+
+function originAllowed(origin: string | undefined): boolean {
+  // No Origin header. This is the common case in dev: the browser talks to
+  // /socket.io on the Vite dev server (same-origin), and browsers do not attach
+  // an Origin header to same-origin requests — socket.io's first transport is
+  // polling, i.e. a plain XHR. Rejecting this rejected EVERY handshake and left
+  // the UI permanently "Disconnected" while REST kept working.
+  //
+  // Safe to allow: a cross-origin request from a drive-by page always carries
+  // an Origin header (and is rejected below), and the per-session token is
+  // still required for both REST and the socket handshake.
+  if (!origin) return true;
+  if (FRONTEND_ORIGINS.includes(origin)) return true;
+  return LOOPBACK_ORIGIN.test(origin);
+}
+
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin) return callback(null, true); // non-browser (curl) — token still required below
+    if (originAllowed(origin)) return callback(null, true);
+    return callback(new Error('Origin not allowed by CORS'));
+  },
+}));
+
+// REST auth gate: every /api/* request (except the bootstrap endpoint) must
+// carry the session token. Blocks cross-site calls even if CORS were bypassed.
+app.use('/api', (req, res, next) => {
+  if (req.path === '/health/bootstrap') return next();
+  const token = req.headers['x-elos-token'] || req.headers['x-session-token'];
+  if (token !== SESSION_TOKEN) {
+    return res.status(401).json({ error: 'Unauthorized — missing/invalid session token' });
+  }
+  next();
+});
+
 const httpServer = createServer(app);
-const io = new Server(httpServer, { cors: { origin: '*' }, maxHttpBufferSize: 10 * 1024 * 1024 });
+// Strict handshake: only allow the frontend origin AND require the session token
+// as a socket.io auth payload. This is what kills the cross-site RCE.
+const io = new Server(httpServer, {
+  maxHttpBufferSize: 10 * 1024 * 1024,
+  cors: {
+    origin: (origin, cb) => cb(null, originAllowed(origin)),
+    methods: ['GET', 'POST'],
+    credentials: true,
+  },
+});
+io.use((socket, next) => {
+  const origin = (socket.handshake.headers as any).origin as string | undefined;
+  if (!originAllowed(origin)) {
+    return next(new Error('Origin not allowed'));
+  }
+  const token = (socket.handshake.auth as any)?.token;
+  if (token !== SESSION_TOKEN) {
+    return next(new Error('Invalid session token'));
+  }
+  next();
+});
 
 // ── State ──────────────────────────────────────────
 let workspacePath: string | null = null; // current active workspace (for REST endpoints)
 const socketWorkspaces = new Map<string, string>(); // socketId → workspacePath
 const conversations = new Map<string, any[]>();
 const terminals = new Map<string, pty.IPty>();
+const runningAgents = new Map<string, AbortController>(); // socketId → abort controller for in-flight agent
 
 function getSocketWorkspace(socketId: string): string | null {
   return socketWorkspaces.get(socketId) || workspacePath;
@@ -101,6 +191,46 @@ function loadConversationFor(ws: string | null): any[] {
   } catch { return []; }
 }
 
+// ── Resume state (interrupted agent) ────────────────
+// When the connection drops mid-turn we PAUSE the agent (abort) but keep the
+// conversation + the interrupted user request on disk, so a reconnect can offer
+// "Lanjutkan" and resume from exactly where it stopped — no re-explaining.
+// Storage mirrors the conversation file: .webide/chat/resume.json (GitHub ws
+// are skipped — same as chat persistence).
+function resumeFilePathFor(ws: string | null): string {
+  if (!ws || isGithubWsPath(ws)) return '';
+  return join(ws, '.webide', 'chat', 'resume.json');
+}
+
+function saveResumeState(ws: string | null, conv: any[]): void {
+  const filePath = resumeFilePathFor(ws);
+  if (!filePath) return;
+  try {
+    // Repair first so the saved conversation is a valid resume point.
+    repairConversation(conv as any[]);
+    mkdirSync(dirname(filePath), { recursive: true });
+    writeFileSync(filePath, JSON.stringify(conv, null, 2), 'utf-8');
+  } catch { /* non-fatal */ }
+}
+
+function loadResumeState(ws: string | null): { conv: any[]; hasResume: boolean } {
+  const filePath = resumeFilePathFor(ws);
+  if (!filePath) return { conv: [], hasResume: false };
+  try {
+    if (!existsSync(filePath)) return { conv: [], hasResume: false };
+    const conv = JSON.parse(readFileSync(filePath, 'utf-8'));
+    if (!Array.isArray(conv) || conv.length === 0) return { conv: [], hasResume: false };
+    repairConversation(conv as any[]);
+    return { conv: conv.length > 0 ? conv : [], hasResume: conv.length > 0 };
+  } catch { return { conv: [], hasResume: false }; }
+}
+
+function clearResumeState(ws: string | null): void {
+  const filePath = resumeFilePathFor(ws);
+  if (!filePath) return;
+  try { unlinkSync(filePath); } catch { /* non-fatal */ }
+}
+
 // ── Load persisted providers ───────────────────────
 loadPersisted();
 loadRecent();
@@ -148,21 +278,48 @@ app.get('/api/providers/status', (_req, res) => {
 });
 
 // ── File API ───────────────────────────────────────
+// STRESS_REPORT #4/#5: robust containment (sibling-prefix + symlink safe).
 function resolvePath(p: string): string {
   if (!workspacePath) throw new Error('No workspace open');
-  // Normalize both paths for comparison
-  const normP = join(p);
-  const normWorkspace = join(workspacePath);
-  // Case-insensitive comparison on Windows
-  const isChild = process.platform === 'win32'
-    ? normP.toLowerCase().startsWith(normWorkspace.toLowerCase())
-    : normP.startsWith(normWorkspace);
-  const full = isChild ? normP : join(normWorkspace, normP);
-  const normalized = join(full);
-  if (!normalized.toLowerCase().startsWith(normWorkspace.toLowerCase())) {
+  const base = resolve(workspacePath);
+  const full = resolve(base, p);
+  const rel = relative(base, full);
+  if (rel.startsWith('..') || rel.startsWith('/') || (rel === '' && resolve(p) !== base)) {
     throw new Error('Path traversal blocked');
   }
-  return normalized;
+  // Symlink escape check (same logic as tools.safePath).
+  try {
+    const real = realpathSync(full);
+    const relReal = relative(base, real);
+    if (relReal.startsWith('..') || relReal.startsWith('/')) {
+      throw new Error('Path traversal blocked (symlink)');
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('Path traversal')) throw err;
+    let probe = full;
+    while (probe !== base && !existsSync(probe)) probe = dirname(probe);
+    try {
+      const relParent = relative(base, realpathSync(probe));
+      if (relParent.startsWith('..') || relParent.startsWith('/')) {
+        throw new Error('Path traversal blocked (symlink parent)');
+      }
+    } catch (err2: any) {
+      if (err2?.message?.includes('Path traversal')) throw err2;
+    }
+  }
+  return full;
+}
+
+// Strict containment check used by endpoints that take a path but aren't file
+// tools (scan-secrets, gitignore-suggest). Prevents arbitrary-directory oracles.
+function isPathInsideWorkspace(p: string): boolean {
+  try {
+    if (!workspacePath) return false;
+    const base = resolve(workspacePath);
+    const full = resolve(base, p);
+    const rel = relative(base, full);
+    return !rel.startsWith('..') && !rel.startsWith('/') && rel !== '';
+  } catch { return false; }
 }
 
 // File extensions to skip when reading (binary/generated)
@@ -199,7 +356,10 @@ app.get('/api/files/read', (req, res) => {
 app.post('/api/files/write', async (req, res) => {
   try {
     const { path, content } = req.body;
-    if (!path || content === undefined) return res.status(400).json({ error: 'path and content required' });
+    // STRESS_REPORT #10: type-validate inputs — array/object/number previously
+    // threw raw ERR_INVALID_ARG_TYPE 500s.
+    if (typeof path !== 'string' || !path) return res.status(400).json({ error: 'path must be a non-empty string' });
+    if (typeof content !== 'string') return res.status(400).json({ error: 'content must be a string' });
     const fullPath = resolvePath(path);
     const dir = dirname(fullPath);
     if (!existsSync(dir) || !statSync(dir).isDirectory()) await mkdir(dir, { recursive: true });
@@ -213,7 +373,7 @@ app.post('/api/files/write', async (req, res) => {
 // ── Workspace API ─────────────────────────────────
 app.post('/api/workspace/open', (req, res) => {
   const { path } = req.body;
-  if (!path) return res.status(400).json({ error: 'path required' });
+  if (typeof path !== 'string' || !path) return res.status(400).json({ error: 'path required (non-empty string)' });
   try {
     const tree = readDirectoryTree(path);
     workspacePath = path;
@@ -236,6 +396,54 @@ app.post('/api/workspace/open', (req, res) => {
 });
 
 app.get('/api/workspace/current', (_req, res) => res.json({ path: workspacePath }));
+
+// ── Auto-preview static server (Tasklet.ai-style live preview) ──
+// Serves the current workspace on a fixed local port so the Preview tab can
+// show the agent's result the moment files are written. See UX_REPORT.md Part 3.
+const PREVIEW_PORT = 7699;
+const PREVIEW_MIME: Record<string, string> = { '.html':'text/html','.htm':'text/html','.css':'text/css','.js':'text/javascript','.mjs':'text/javascript','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.ico':'image/x-icon','.woff2':'font/woff2' };
+let previewServerUp = false;
+function ensurePreviewServer() {
+  if (previewServerUp) return;
+  previewServerUp = true;
+  createServer((req, res) => {
+    try {
+      if (!workspacePath) { res.writeHead(503); return res.end('no workspace open'); }
+      let rel = decodeURIComponent((req.url || '/').split('?')[0]);
+      if (rel === '/' || rel === '') rel = '/index.html';
+      const wsRoot = resolve(workspacePath);
+      const fp = resolve(wsRoot, '.' + rel);
+      if (fp !== wsRoot && relative(wsRoot, fp).startsWith('..')) { res.writeHead(403); return res.end('forbidden'); }
+      const data = readFileSync(fp);
+      const ext = fp.slice(fp.lastIndexOf('.'));
+      res.writeHead(200, { 'content-type': PREVIEW_MIME[ext.toLowerCase()] || 'application/octet-stream', 'cache-control': 'no-store' });
+      res.end(data);
+    } catch { res.writeHead(404); res.end('not found'); }
+  }).listen(PREVIEW_PORT, '127.0.0.1');
+}
+function workspaceHasIndex(): boolean {
+  if (!workspacePath) return false;
+  try { return existsSync(join(workspacePath, 'index.html')) || existsSync(join(workspacePath, 'index.htm')); }
+  catch { return false; }
+}
+
+app.post('/api/preview/ensure', (_req, res) => {
+  if (!workspacePath) return res.status(400).json({ error: 'no workspace open' });
+  ensurePreviewServer();
+  res.json({ url: `http://localhost:${PREVIEW_PORT}/`, hasIndex: workspaceHasIndex() });
+});
+
+// Lets the Preview tab render an honest "● Live · localhost:7699" status chip
+// instead of being a black box (UX_REPORT.md Part 3).
+app.get('/api/preview/status', (_req, res) => {
+  res.json({
+    up: previewServerUp,
+    url: previewServerUp ? `http://localhost:${PREVIEW_PORT}/` : null,
+    port: PREVIEW_PORT,
+    hasIndex: workspaceHasIndex(),
+    workspace: workspacePath || null,
+  });
+});
 
 // ── Recent workspaces ──────────────────────────────
 app.get('/api/workspace/recent', (_req, res) => res.json({ recent: listRecent() }));
@@ -384,8 +592,11 @@ app.get('/api/memory/read', (req, res) => {
   if (!workspacePath) return res.status(400).json({ error: 'No workspace' });
   const file = req.query.file as string;
   if (!file) return res.status(400).json({ error: 'file query param required' });
-  const fullPath = join(workspacePath, '.webide', 'memory', file);
-  if (!fullPath.startsWith(workspacePath)) return res.status(400).json({ error: 'Invalid path' });
+  // STRESS_REPORT #4: memory endpoints must also use robust containment.
+  const base = resolve(workspacePath, '.webide', 'memory');
+  const fullPath = resolve(base, file);
+  const rel = relative(base, fullPath);
+  if (rel.startsWith('..') || rel.startsWith('/')) return res.status(400).json({ error: 'Invalid path' });
   if (!existsSync(fullPath)) return res.status(404).json({ error: 'Not found' });
   const content = readFileSync(fullPath, 'utf-8');
   res.json({ file, content });
@@ -395,8 +606,10 @@ app.delete('/api/memory/delete', (req, res) => {
   if (!workspacePath) return res.status(400).json({ error: 'No workspace' });
   const file = req.query.file as string;
   if (!file) return res.status(400).json({ error: 'file query param required' });
-  const fullPath = join(workspacePath, '.webide', 'memory', file);
-  if (!fullPath.startsWith(workspacePath)) return res.status(400).json({ error: 'Invalid path' });
+  const base = resolve(workspacePath, '.webide', 'memory');
+  const fullPath = resolve(base, file);
+  const rel = relative(base, fullPath);
+  if (rel.startsWith('..') || rel.startsWith('/')) return res.status(400).json({ error: 'Invalid path' });
   try {
     unlinkSync(fullPath);
     res.json({ ok: true });
@@ -422,8 +635,41 @@ app.delete('/api/github/disconnect', (_req, res) => {
   res.json({ ok: true });
 });
 
+// ── Device Flow (U36, Phase 4) ────────────────────
+app.get('/api/github/device/available', (_req, res) => {
+  res.json({ available: deviceFlowAvailable() });
+});
+
+app.post('/api/github/device/start', async (_req, res) => {
+  try {
+    const result = await deviceFlowStart();
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/github/device/poll', async (_req, res) => {
+  try {
+    const result = await deviceFlowPoll();
+    res.json({ ok: true, ...result });
+  } catch (err: any) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// ── Security: bootstrap (public) — hands the frontend its session token ──
+app.get('/api/health/bootstrap', (_req, res) => {
+  res.json({ token: SESSION_TOKEN, origins: FRONTEND_ORIGINS });
+});
+
 app.get('/api/github/status', (_req, res) => {
-  res.json({ connected: isConnected(), auth: getAuth(), rateLimit: getRateLimit() });
+  const auth = getAuth();
+  // STRESS_REPORT #7: NEVER serialize the raw GitHubAuth (it contains `token`).
+  const safe = auth
+    ? { username: auth.username, authKind: auth.authKind, scopes: auth.scopes }
+    : null;
+  res.json({ connected: isConnected(), auth: safe, rateLimit: getRateLimit() });
 });
 
 app.get('/api/github/rate-limit', (_req, res) => {
@@ -446,7 +692,10 @@ app.get('/api/github/repos/:owner/:repo/tree', async (req, res) => {
     const { owner, repo } = req.params;
     const branch = (req.query.branch as string) || (await getDefaultBranch(owner, repo));
     const result = await getRepoTree(owner, repo, branch);
-    res.json({ ...result, branch });
+    // LFS detection (E16): mark files that are LFS-tracked as read-only
+    let lfsPatterns: string[] | null = null;
+    try { lfsPatterns = await detectLfsPatterns(owner, repo, branch); } catch { /* non-fatal */ }
+    res.json({ ...result, branch, lfsPatterns, usesLfs: !!lfsPatterns });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
@@ -674,7 +923,12 @@ app.post('/api/github/repos/:owner/:repo/conflict/keep-theirs', async (req, res)
 // ── GitHub: secret scan + push local (Phase 2) ─────
 app.post('/api/github/scan-secrets', (req, res) => {
   const { path } = req.body || {};
-  if (!path) return res.status(400).json({ error: 'path required' });
+  if (typeof path !== 'string' || !path) return res.status(400).json({ error: 'path required (string)' });
+  // STRESS_REPORT #6: don't let this become a secret-finding oracle for
+  // arbitrary directories — constrain to the active workspace root.
+  if (!workspacePath || !isPathInsideWorkspace(path)) {
+    return res.status(400).json({ error: 'path must be inside the active workspace' });
+  }
   try {
     const findings = scanSecrets(path);
     const groups = groupFindings(findings);
@@ -684,8 +938,22 @@ app.post('/api/github/scan-secrets', (req, res) => {
   }
 });
 
+app.post('/api/github/gitignore-suggest', (req, res) => {
+  const { path } = req.body || {};
+  if (typeof path !== 'string' || !path) return res.status(400).json({ error: 'path required (string)' });
+  if (!workspacePath || !isPathInsideWorkspace(path)) {
+    return res.status(400).json({ error: 'path must be inside the active workspace' });
+  }
+  try {
+    const suggestion = suggestGitignore(path);
+    res.json({ suggestion });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.post('/api/github/push-local', async (req, res) => {
-  const { path, repoName, description, private: isPrivate, branch, excludePaths, includeGitignore } = req.body || {};
+  const { path, repoName, description, private: isPrivate, branch, excludePaths, includeGitignore, addGitignore } = req.body || {};
   if (!path) return res.status(400).json({ error: 'path required' });
   if (!repoName) return res.status(400).json({ error: 'repoName required' });
   try {
@@ -696,6 +964,7 @@ app.post('/api/github/push-local', async (req, res) => {
       branch: branch || 'main',
       excludePaths: Array.isArray(excludePaths) ? excludePaths : [],
       includeGitignore: includeGitignore !== false,
+      addGitignore: typeof addGitignore === 'string' ? addGitignore : undefined,
     }, (done, total, file) => {
       // Progress via JSON can't stream easily; log it. UI polls or waits.
       if (done % 10 === 0 || done === total) {
@@ -741,6 +1010,10 @@ io.on('connection', (socket) => {
   // Switch workspace for this socket
   socket.on('chat:set-workspace', (path: string) => {
     if (!path) return;
+    // Abort any in-flight agent before switching context (prevents the agent
+    // from mutating a conversation that belongs to a different workspace).
+    const prev = runningAgents.get(socket.id);
+    if (prev) prev.abort();
     socketWorkspaces.set(socket.id, path);
     workspacePath = path;
     const conv = loadConversationFor(path);
@@ -752,6 +1025,8 @@ io.on('connection', (socket) => {
     socket.emit('chat:history', displayMsgs);
     socket.emit('tools:history', loadToolsHistory(path));
     socket.emit('chat:workspace-set', { path });
+    // Tell the frontend whether there's an interrupted turn it can resume.
+    socket.emit('chat:resume-state', { hasResume: loadResumeState(path).hasResume });
   });
 
   socket.on('chat:get-history', () => {
@@ -773,19 +1048,46 @@ io.on('connection', (socket) => {
     const ws = getSocketWorkspace(socket.id);
     if (!ws) { socket.emit('chat:error', 'Open a workspace first'); return; }
     if (!isConfigured()) { socket.emit('chat:error', 'Configure a provider first'); return; }
+    // Guard: only one agent run per socket at a time. If a previous run is
+    // still alive (e.g. stop wasn't confirmed), refuse the new message instead
+    // of spawning a parallel loop that corrupts the conversation.
+    if (runningAgents.has(socket.id)) {
+      socket.emit('chat:error', 'Agent is still running — wait for it to stop or hit stop first.');
+      return;
+    }
     const active = getActiveProvider();
     const model = active?.selectedModel || 'gpt-4o';
+    const ac = new AbortController();
+    runningAgents.set(socket.id, ac);
+    let stopped = false; // set when the run was aborted (vs completed/errored)
+    let completed = false; // set when the agent finished naturally (onDone)
     try {
       await runAgent(text, conv, ws, {
         onToken: (t) => socket.emit('chat:token', t),
         onToolStart: (id, name, input) => socket.emit('chat:tool-start', { id, name, input }),
         onToolResult: (id, c, e) => socket.emit('chat:tool-result', { id, content: c, isError: e }),
-        onDone: (t) => socket.emit('chat:done', { text: t }),
+        onDone: (t) => { completed = true; socket.emit('chat:done', { text: t }); },
         onError: (m) => socket.emit('chat:error', m),
+        onStopped: () => { stopped = true; },
+        onSubagentProgress: (toolName) => socket.emit('chat:subagent-progress', toolName),
         onUsage: (u) => socket.emit('chat:usage', u),
         onSystemNotification: (type, text) => socket.emit('chat:system-notification', { type, text }),
-      }, model);
-    } catch (err: any) { socket.emit('chat:error', err.message || String(err)); }
+      }, model, ac.signal);
+    } catch (err: any) {
+      if (err?.name === 'AbortError') { stopped = true; }
+      else { socket.emit('chat:error', err.message || String(err)); }
+    } finally {
+      // CRITICAL: delete from runningAgents BEFORE emitting chat:stopped, so a
+      // client that receives the confirmation can immediately send the next
+      // message without tripping the concurrency guard.
+      runningAgents.delete(socket.id);
+      if (stopped) socket.emit('chat:stopped');
+      // A turn that completed NATURALLY means there is no interrupted work left
+      // — clear any stale resume marker. (Do NOT clear when stopped: the
+      // disconnect handler may have just written a fresh resume point, and this
+      // finally would otherwise race it and delete it.)
+      else if (completed) clearResumeState(getSocketWorkspace(socket.id));
+    }
   };
 
   // ── Chat ───────────────────────────────────────────
@@ -843,6 +1145,58 @@ io.on('connection', (socket) => {
     saveConversation(conv, getSocketWorkspace(socket.id));
   });
 
+  // ── Stop the in-flight agent ───────────────────────
+  socket.on('chat:stop', () => {
+    const ac = runningAgents.get(socket.id);
+    if (ac) {
+      ac.abort();
+      console.log(`[io] chat:stop for ${socket.id} — aborting agent`);
+    }
+    // The abort propagates through runAgent → onStopped → 'chat:stopped' emit,
+    // which is what the UI waits on before allowing a new message.
+  });
+
+  // ── Resume an interrupted turn (reconnect flow) ────
+  // The conversation (with the interrupted user request still at the end) is
+  // loaded from resume.json and handed back to the agent with resume:true, so
+  // it continues exactly where it stopped instead of starting over.
+  socket.on('chat:resume', async () => {
+    const ws = getSocketWorkspace(socket.id);
+    if (!ws) { socket.emit('chat:error', 'Open a workspace first'); return; }
+    const { conv, hasResume } = loadResumeState(ws);
+    if (!hasResume || conv.length === 0) {
+      socket.emit('chat:error', 'Tidak ada pekerjaan yang bisa dilanjutkan.');
+      return;
+    }
+    // The last user message is the ORIGINAL request ("write a long story...").
+    // We must not let the model answer it fresh — instead we end the history at
+    // the last COMPLETED user turn (drop trailing user), then push an explicit
+    // "continue" instruction so the model picks up mid-work.
+    const lastUserIdx = (() => {
+      for (let i = conv.length - 1; i >= 0; i--) {
+        if (conv[i].role === 'user') return i;
+      }
+      return -1;
+    })();
+    const original = lastUserIdx >= 0 ? conv[lastUserIdx].content : '';
+    if (lastUserIdx >= 0) conv.length = lastUserIdx; // drop trailing incomplete user turn
+    const resumeText = original
+      ? `[Melanjutkan pekerjaan yang terputus] Lanjutkan dari titik terakhir. Permintaan asli Anda: "${String(original).slice(0, 300)}". Jangan ulangi dari awal — lanjutkan dari mana Anda berhenti.`
+      : 'Continue from where you left off.';
+    // Load resume conv into this socket's active conversation, then run.
+    conversations.set(socket.id, conv);
+    await runChat(resumeText, conv);
+    // On success, clear the resume marker so it doesn't re-offer.
+    clearResumeState(ws);
+    saveConversation(conv, ws);
+  });
+
+  // ── Dismiss the resume offer (user chose "abaikan") ──
+  socket.on('chat:resume-dismiss', () => {
+    const ws = getSocketWorkspace(socket.id);
+    if (ws) clearResumeState(ws);
+  });
+
   // ── File tree ──────────────────────────────────────
   socket.on('workspace:read-tree', () => {
     if (!workspacePath) { socket.emit('workspace:tree', null); return; }
@@ -891,6 +1245,11 @@ io.on('connection', (socket) => {
   // ── Terminal ───────────────────────────────────────
   socket.on('terminal:start', () => {
     try {
+      // STRESS_REPORT #9: kill any existing PTY for this socket first — otherwise
+      // repeated starts leak orphaned shell processes.
+      const prev = terminals.get(socket.id);
+      if (prev) { try { prev.kill(); } catch { /* ok */ } terminals.delete(socket.id); }
+
       const shell = process.platform === 'win32' ? 'powershell.exe' : 'bash';
       const cwd = workspacePath || process.cwd();
       const term = pty.spawn(shell, [], {
@@ -931,8 +1290,20 @@ io.on('connection', (socket) => {
   // ── Disconnect ─────────────────────────────────────
   socket.on('disconnect', () => {
     console.log(`[io] disconnected: ${socket.id}`);
+    // Pause any in-flight agent. Unlike a hard abort, we KEEP the conversation
+    // (repair + save as resume state) so a reconnect can continue the turn
+    // instead of the user having to re-explain (opencode-style "continue").
+    const ac = runningAgents.get(socket.id);
+    if (ac) ac.abort();
+    runningAgents.delete(socket.id);
     const conv = conversations.get(socket.id);
-    if (conv) saveConversation(conv, getSocketWorkspace(socket.id));
+    const ws = getSocketWorkspace(socket.id);
+    // If an agent was running when the connection dropped, save a resume point.
+    const wasRunning = !!ac;
+    if (conv && conv.length > 0) {
+      if (wasRunning) saveResumeState(ws, conv); // interrupted → resumeable
+      else saveConversation(conv, ws);           // idle → normal save
+    }
     conversations.delete(socket.id);
     socketWorkspaces.delete(socket.id);
     const term = terminals.get(socket.id);
@@ -971,6 +1342,35 @@ function readDirectoryTree(dirPath: string): FileNode[] {
 
 // ── Start ──────────────────────────────────────────
 const PORT = process.env.PORT || 7676;
+
+// A stale backend holding the port used to crash this process with a raw
+// `Unhandled 'error' event` stack trace. Explain it in plain language instead.
+httpServer.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code !== 'EADDRINUSE') throw err;
+  const isWin = process.platform === 'win32';
+  const W = 65;
+  const line = (txt: string) => `│ ${txt.padEnd(W - 2)}│`;
+  console.error(`
+┌${'─'.repeat(W)}┐
+${line(`Port ${PORT} is already in use.`)}
+└${'─'.repeat(W)}┘
+
+Another elosagent backend is probably still running from an earlier
+session. Close it, then start again.
+
+  Find and stop it:
+${isWin
+  ? `    netstat -ano | findstr :${PORT}\n    taskkill /PID <PID_from_last_column> /F`
+  : `    lsof -ti:${PORT} | xargs kill`}
+
+  Or run this backend on a different port:
+${isWin
+  ? `    set PORT=7677 && npm run dev`
+  : `    PORT=7677 npm run dev`}
+`);
+  process.exit(1);
+});
+
 httpServer.listen(PORT, () => {
   console.log(`[elosagent] backend running on http://localhost:${PORT}`);
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io as socketIO, Socket } from 'socket.io-client';
+import { getToken } from './api';
 import FileTree from './components/FileTree';
 import ChatPanel from './components/ChatPanel';
 import type { ToolCallDisplay, FileChange } from './components/ChatPanel';
@@ -17,6 +18,8 @@ import CommitModal from './components/CommitModal';
 import PushToGitHubModal from './components/PushToGitHubModal';
 import HistoryModal from './components/HistoryModal';
 import CreatePRModal from './components/CreatePRModal';
+import LanguageSwitcher from './components/LanguageSwitcher';
+import { useT, t as tr } from './i18n';
 
 type WorkspaceTab = 'preview' | 'code' | 'tools' | 'explore' | 'memory' | 'learning';
 
@@ -36,6 +39,8 @@ interface GithubMeta {
   repo: string;
   branch: string;
   defaultBranch: string;
+  usesLfs?: boolean;
+  lfsPatterns?: string[];
 }
 
 interface WorkspaceState {
@@ -66,8 +71,11 @@ function backendWsPath(w: WorkspaceState): string {
 }
 
 export default function App() {
+  const t = useT();
   const [socket, setSocket] = useState<Socket | null>(null);
   const [connected, setConnected] = useState(false);
+  // Why the socket is down, straight from the server's handshake rejection.
+  const [connError, setConnError] = useState<string | null>(null);
   const [screen, setScreen] = useState<AppScreen>('workspace');
 
   // Multiple workspaces — persist to localStorage
@@ -124,6 +132,10 @@ export default function App() {
   };
   const setActiveTab = (tab: WorkspaceTab) => updateActiveWs({ activeTab: tab });
   const setFileTree = (tree: FileNode[]) => updateActiveWs({ fileTree: tree });
+  // ── Auto-preview + live Explorer refresh (UX_REPORT.md Part 3) ──
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const previewOnRef = useRef(false);
+  const refreshTreeRef = useRef<() => void>(() => {});
   const setSelectedFile = (file: string | null) => updateActiveWs({ selectedFile: file });
   const setToolCalls = (calls: ToolCallDisplay[]) => updateActiveWs({ toolCalls: calls });
   const diffs = activeWs?.diffs || [];
@@ -146,6 +158,20 @@ export default function App() {
   const [showWorkspace, setShowWorkspace] = useState(true);
   const [providerVersion, setProviderVersion] = useState(0);
 
+  // ── Responsive layout (UX_REPORT.md #2) ───────────
+  // Below 900px the three columns can't coexist, so we collapse to one pane
+  // and expose a segmented switcher. Chat is the default view.
+  const [isNarrow, setIsNarrow] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 900px)').matches);
+  const [mobileView, setMobileView] = useState<'files' | 'chat' | 'workspace'>('chat');
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onChange = (e: MediaQueryListEvent | MediaQueryList) => setIsNarrow(e.matches);
+    onChange(mq);
+    mq.addEventListener('change', onChange as (e: MediaQueryListEvent) => void);
+    return () => mq.removeEventListener('change', onChange as (e: MediaQueryListEvent) => void);
+  }, []);
+
   // Tools tracking (from ChatPanel)
   const handleToolCallsChange = useCallback((calls: ToolCallDisplay[]) => {
     setWorkspaces(prev => prev.map(w => w.id === activeWsId ? { ...w, toolCalls: calls } : w));
@@ -153,6 +179,7 @@ export default function App() {
 
   const handleToolsRunning = useCallback(() => {
     setShowWorkspace(true);
+    setMobileView('workspace');
     setWorkspaces(prev => prev.map(w => w.id === activeWsId ? { ...w, activeTab: 'tools' } : w));
   }, [activeWsId]);
 
@@ -197,7 +224,30 @@ export default function App() {
     }
 
     setShowWorkspace(true);
-    setActiveTab('code');
+    setMobileView('workspace');
+
+    // Live-refresh the Explorer so new files appear immediately
+    refreshTreeRef.current();
+
+    // Tasklet.ai-style auto-preview: agent wrote a web file → show it live
+    const isWeb = /\.(html?|css|m?js)$/i.test(change.path);
+    let switchedToPreview = false;
+    if (isWeb) {
+      try {
+        const r = await fetch('/api/preview/ensure', { method: 'POST' });
+        if (r.ok) {
+          const { url } = await r.json();
+          setPreviewUrl(`${url}?t=${Date.now()}`); // cache-bust → iframe live-reload
+          if (!previewOnRef.current && /\.html?$/i.test(change.path)) {
+            previewOnRef.current = true;
+            setActiveTab('preview');
+            switchedToPreview = true;
+          }
+        }
+      } catch { /* preview is best-effort */ }
+    }
+
+    if (!switchedToPreview) setActiveTab('code');
     if (selectedFile === change.path) setEditorContent(newContent);
   }, [selectedFile]);
 
@@ -336,11 +386,40 @@ export default function App() {
       .catch(tryLocalStorage);
   }, []);
 
+  // Translate the backend's terse handshake error into something a human can
+  // act on. Keyed off the messages thrown by io.use() on the server.
+  const connReason = (() => {
+    const m = (connError || '').toLowerCase();
+    if (!connError) return { key: 'down', text: t('conn.reasonDown') };
+    if (m.includes('origin')) return { key: 'origin', text: t('conn.reasonOrigin') };
+    if (m.includes('token')) return { key: 'token', text: t('conn.reasonToken') };
+    if (m.includes('xhr') || m.includes('timeout') || m.includes('failed'))
+      return { key: 'down', text: t('conn.reasonDown') };
+    return { key: 'other', text: t('conn.reasonOther') };
+  })();
+
   // ── Socket ──────────────────────────────────────────
   useEffect(() => {
-    const s = socketIO();
-    s.on('connect', () => setConnected(true));
+    // STRESS_REPORT #1: socket.io handshake must carry the session token
+    // (origin check + token check on the backend).
+    const s = socketIO({ auth: { token: getToken() } });
+    s.on('connect', () => {
+      setConnected(true);
+      setConnError(null);
+      // After a reconnect the backend has fresh socket state (new socket.id,
+      // empty socketWorkspaces map). Re-assert the active workspace so chat
+      // doesn't fail with "Open a workspace first".
+      const ws = workspacesRef.current.find(w => w.id === activeWsIdRef.current);
+      if (ws) s.emit('chat:set-workspace', backendWsPath(ws));
+    });
     s.on('disconnect', () => setConnected(false));
+    // A bare "Disconnected" badge tells the user nothing. The backend rejects
+    // handshakes with a specific message ("Origin not allowed" / "Invalid
+    // session token"); surface it so the cause is obvious and fixable.
+    s.on('connect_error', (err: Error) => {
+      setConnected(false);
+      setConnError(err?.message || 'unknown');
+    });
     setSocket(s);
     return () => { s.disconnect(); };
   }, []);
@@ -401,7 +480,30 @@ export default function App() {
     } catch { /* ignore */ }
   };
 
+  // Keep a fresh tree-refresh handle for handleFileChanged (defined earlier)
+  useEffect(() => {
+    refreshTreeRef.current = () => {
+      if (activeWs && activeWs.type !== 'github' && activeWs.path) fetchFileTree(activeWs.path, activeWs.id);
+    };
+  });
+
   // ── File operations ─────────────────────────────────
+  // Stable indirection so callbacks created with [] deps can still reach the
+  // latest handleFileSelect (which closes over activeWs).
+  const handleFileSelectRef = useRef<((path: string) => void) | null>(null);
+
+  /**
+   * UX_REPORT C2/R2: any file mentioned in the chat result card or the activity
+   * log is a link — clicking it opens that exact file in the Code tab, on the
+   * right pane, on any screen size.
+   */
+  const handleOpenFileInEditor = useCallback((path: string) => {
+    if (!path) return;
+    setShowWorkspace(true);
+    setMobileView('workspace');
+    handleFileSelectRef.current?.(path);
+  }, []);
+
   const handleFileSelect = async (path: string) => {
     setActiveTab('code');
     setSelectedFile(path);
@@ -412,6 +514,12 @@ export default function App() {
     try {
       if (activeWs?.type === 'github' && activeWs.github) {
         const { owner, repo, branch } = activeWs.github;
+        // LFS check (E16): warn if file is LFS-tracked (pointer, not real content)
+        const lfs = activeWs.github.lfsPatterns || [];
+        const isLfs = lfs.some(pat => {
+          const re = pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*');
+          try { return new RegExp(`^${re}$`).test(path) || new RegExp(`^${re}/`).test(path); } catch { return false; }
+        });
         const res = await fetch(
           `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file?branch=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}`
         );
@@ -420,7 +528,13 @@ export default function App() {
           setEditorContent(`// Error: ${errData.error || 'Failed to load file'}\n// ${path}`);
         } else {
           const data = await res.json();
-          if (data.content !== undefined) setEditorContent(data.content);
+          if (data.content !== undefined) {
+            setEditorContent(
+              isLfs
+                ? `// ⚠️ This file is tracked by Git LFS. The content below is a pointer, not the real file. Do NOT edit here.\n\n${data.content}`
+                : data.content
+            );
+          }
         }
       } else {
         const res = await fetch(`/api/files/read?path=${encodeURIComponent(path)}`);
@@ -437,6 +551,7 @@ export default function App() {
     }
     setEditorLoading(false);
   };
+  handleFileSelectRef.current = handleFileSelect;
 
   const handleFileSave = useCallback(async (path: string, content: string) => {
     try {
@@ -560,7 +675,13 @@ export default function App() {
       );
       const data = await res.json();
       if (data.tree) {
-        setWorkspaces(prev => prev.map(w => w.id === wsId ? { ...w, fileTree: data.tree } : w));
+        setWorkspaces(prev => prev.map(w => w.id === wsId
+          ? {
+              ...w,
+              fileTree: data.tree,
+              github: w.github ? { ...w.github, usesLfs: !!data.usesLfs, lfsPatterns: data.lfsPatterns || [] } : w.github,
+            }
+          : w));
       }
     } catch { /* ignore */ }
   };
@@ -599,13 +720,13 @@ export default function App() {
         body: JSON.stringify({ branch }),
       });
       const data = await res.json();
-      if (!res.ok) { alert(data.error || 'Pull failed'); return; }
+      if (!res.ok) { alert(data.error || tr('common.pullFailed')); return; }
       // Reload tree + refresh staging count
       fetchGithubTree(owner, repo, branch, activeWsId);
       loadStagingCount();
-      alert(data.changed ? 'Pull berhasil — ada perubahan baru.' : 'Sudah up-to-date.');
+      alert(data.changed ? tr('common.pullOk') : tr('common.pullUpToDate'));
     } catch (err: any) {
-      alert(err.message || 'Pull failed');
+      alert(err.message || tr('common.pullFailed'));
     }
   };
 
@@ -622,6 +743,18 @@ export default function App() {
     } catch { /* ignore */ }
   };
 
+  // UX_REPORT R3: the result card's "Open preview" — boot the server if needed
+  // and jump straight to the running app. Never "go start a dev server".
+  const openPreview = useCallback(async () => {
+    setShowWorkspace(true);
+    setMobileView('workspace');
+    setWorkspaces(prev => prev.map(w => w.id === activeWsIdRef.current ? { ...w, activeTab: 'preview' as WorkspaceTab } : w));
+    try {
+      const r = await fetch('/api/preview/ensure', { method: 'POST' });
+      if (r.ok) { const { url } = await r.json(); if (url) setPreviewUrl(`${url}?t=${Date.now()}`); }
+    } catch { /* best-effort */ }
+  }, []);
+
   const handleProviderConfigured = () => setScreen('ide');
 
   // ── Screens ─────────────────────────────────────────
@@ -632,10 +765,10 @@ export default function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <div className="app-logo">
-          <span className="logo-icon">⚡</span>
-          ElosAgent
-        </div>
+        <h1 className="app-logo">
+          <span className="logo-icon" aria-hidden="true">⚡</span>
+          {t('app.name')}
+        </h1>
         {/* Workspace tabs */}
         <div className="workspace-tabs">
           {workspaces.map(w => (
@@ -647,10 +780,10 @@ export default function App() {
                 <span className="workspace-tab-branch">{w.github.branch}</span>
               )}
               {w.stagingCount ? (
-                <span className="workspace-tab-changed" title={`${w.stagingCount} changed file(s)`}>● {w.stagingCount}</span>
+                <span className="workspace-tab-changed" title={t('header.changedFiles', { n: w.stagingCount })}>● {w.stagingCount}</span>
               ) : null}
               {workspaces.length > 1 && (
-                <button className="workspace-tab-close" onClick={(e) => {
+                <button type="button" className="workspace-tab-close" aria-label={t('header.closeWorkspaceTab')} onClick={(e) => {
                   e.stopPropagation();
                   setWorkspaces(prev => {
                     const filtered = prev.filter(ws => ws.id !== w.id);
@@ -669,7 +802,7 @@ export default function App() {
               )}
             </div>
           ))}
-          <button className="workspace-tab-add" onClick={() => setScreen('workspace')} title="Open workspace">+</button>
+          <button type="button" className="workspace-tab-add" onClick={() => setScreen('workspace')} title={t('header.openWorkspace')} aria-label={t('header.openWorkspace')}>+</button>
         </div>
         <div className="header-right">
           {/* GitHub actions — show for github-type workspace */}
@@ -680,7 +813,8 @@ export default function App() {
                 <button
                   className="btn btn-github-action branch-btn"
                   onClick={() => { if (branches.length === 0) loadBranches(); setShowBranchMenu(v => !v); }}
-                  title="Switch branch"
+                  type="button"
+                  title={t('header.switchBranch')}
                 >
                   ⎇ {activeWs.github.branch} ▾
                 </button>
@@ -695,7 +829,7 @@ export default function App() {
                         {b === activeWs.github!.branch ? '✓ ' : ''}{b}
                       </div>
                     ))}
-                    {branches.length === 0 && <div className="branch-menu-empty">Loading...</div>}
+                    {branches.length === 0 && <div className="branch-menu-empty">{t('header.loading')}</div>}
                   </div>
                 )}
               </div>
@@ -703,19 +837,21 @@ export default function App() {
               {/* Pull */}
               <button
                 className="btn btn-github-action"
+                type="button"
                 onClick={pullRemote}
-                title="Pull latest from remote"
+                title={t('header.pullTip')}
               >
-                ↓ Pull
+                <span aria-hidden="true">↓</span> {t('header.pull')}
               </button>
 
               {/* History */}
               <button
                 className="btn btn-github-action"
+                type="button"
                 onClick={() => { setShowHistoryModal(true); }}
-                title="Commit history"
+                title={t('header.historyTip')}
               >
-                🕘 History
+                <span aria-hidden="true">🕘</span> {t('header.history')}
               </button>
 
               {/* Commit & Push */}
@@ -723,27 +859,34 @@ export default function App() {
                 className="btn btn-github-action"
                 onClick={() => setShowCommitModal(true)}
                 disabled={!activeWs.stagingCount}
-                title={activeWs.stagingCount ? `Commit ${activeWs.stagingCount} changed file(s)` : 'No changes to commit'}
+                title={activeWs.stagingCount ? t('header.commitTip', { n: activeWs.stagingCount }) : t('header.commitNone')}
               >
-                ⬆️ Commit & Push {activeWs.stagingCount ? `(${activeWs.stagingCount})` : ''}
+                <span aria-hidden="true">⬆️</span> {t('header.commitPush')} {activeWs.stagingCount ? `(${activeWs.stagingCount})` : ''}
               </button>
             </>
           )}
           {/* Push to GitHub — show for local (non-github) workspace */}
           {activeWs?.type === 'local' && (
             <button
+              type="button"
               className="btn btn-github-action"
               onClick={() => setShowPushModal(true)}
-              title="Push this local workspace to a new GitHub repo"
+              title={t('header.pushToGithubTip')}
             >
-              ⬆️ Push to GitHub
+              <span aria-hidden="true">⬆️</span> {t('header.pushToGithub')}
             </button>
           )}
-          <span className={`status-dot ${connected ? 'connected' : 'disconnected'}`} />
-          <span style={{ fontSize: 12, color: 'rgba(245,240,225,0.65)' }}>
-            {connected ? 'Terhubung' : 'Terputus'}
+          <LanguageSwitcher />
+          <span
+            className="conn-status"
+            title={connected ? t('header.connectedTip') : connReason.text}
+            role="status"
+            aria-live="polite"
+          >
+            <span className={`status-dot ${connected ? 'connected' : 'disconnected'}`} aria-hidden="true" />
+            <span className="conn-status-text">{connected ? t('header.connected') : t('header.disconnected')}</span>
           </span>
-          <button className="btn btn-icon" onClick={() => setShowSettings(true)} title="Settings" style={{ color: 'rgba(245,240,225,0.65)', fontSize: 15 }}>⚙</button>
+          <button type="button" className="btn btn-icon" onClick={() => setShowSettings(true)} title={t('header.settings')} aria-label={t('header.settings')}><span aria-hidden="true">⚙</span></button>
         </div>
       </header>
 
@@ -815,53 +958,122 @@ export default function App() {
 
       {showSettings && <ProviderSettings onClose={() => setShowSettings(false)} onChange={() => setProviderVersion(v => v + 1)} />}
 
-      <div className="app-body" ref={appBodyRef}>
+      {/* UX_REPORT #2: below 900px the three panes become one, with a switcher. */}
+      {isNarrow && (
+        <nav className="mobile-switcher" aria-label={t('panel.workspace')}>
+          <button
+            type="button"
+            className={`mobile-switch ${mobileView === 'files' ? 'active' : ''}`}
+            onClick={() => setMobileView('files')}
+            aria-pressed={mobileView === 'files'}
+          ><span aria-hidden="true">📁</span> {t('panel.files')}</button>
+          <button
+            type="button"
+            className={`mobile-switch ${mobileView === 'chat' ? 'active' : ''}`}
+            onClick={() => setMobileView('chat')}
+            aria-pressed={mobileView === 'chat'}
+          ><span aria-hidden="true">💬</span> {t('panel.chat')}</button>
+          <button
+            type="button"
+            className={`mobile-switch ${mobileView === 'workspace' ? 'active' : ''}`}
+            onClick={() => setMobileView('workspace')}
+            aria-pressed={mobileView === 'workspace'}
+          ><span aria-hidden="true">▣</span> {t('panel.workspace')}</button>
+        </nav>
+      )}
+
+      {!connected && (
+        <div className="conn-banner" role="alert">
+          <span className="conn-banner-icon" aria-hidden="true">⚠</span>
+          <div className="conn-banner-body">
+            <strong>{t('conn.bannerTitle')}</strong>
+            <p>{connReason.text}</p>
+            {connError && (
+              <p className="conn-banner-detail">{t('conn.detail')}: <code>{connError}</code></p>
+            )}
+          </div>
+          <div className="conn-banner-actions">
+            <button type="button" className="btn btn-sm" onClick={() => socket?.connect()}>{t('conn.retry')}</button>
+            <button type="button" className="btn btn-sm btn-primary" onClick={() => window.location.reload()}>{t('conn.reload')}</button>
+          </div>
+        </div>
+      )}
+      <div className={`app-body ${isNarrow ? 'app-body-narrow' : ''}`} ref={appBodyRef}>
         {/* LEFT SIDEBAR: File explorer with project-style tree (toggleable) */}
-        {showFiles && (
-          <aside className="files-sidebar" style={{ width: sidebarWidth, minWidth: sidebarWidth }}>
+        {(isNarrow ? mobileView === 'files' : showFiles) && (
+          <aside className="files-sidebar" style={isNarrow ? undefined : { width: sidebarWidth, minWidth: sidebarWidth }}>
             <div className="sidebar-header">
-              <h3 className="sidebar-title">EXPLORER</h3>
-              <button
-                className="sidebar-toggle-btn"
-                onClick={() => setShowFiles(false)}
-                title="Tutup explorer"
-              >✕</button>
+              <h2 className="sidebar-title">{t('panel.explorer')}</h2>
+              {!isNarrow && (
+                <button
+                  type="button"
+                  className="sidebar-toggle-btn"
+                  onClick={() => setShowFiles(false)}
+                  title={t('panel.closeExplorer')}
+                  aria-label={t('panel.closeExplorer')}
+                ><span aria-hidden="true">✕</span></button>
+              )}
             </div>
             <FileTree nodes={fileTree} onFileSelect={handleFileSelect} selectedFile={selectedFile} />
           </aside>
         )}
-        {showFiles && <div className="resize-handle" onMouseDown={handleMouseDown('sidebar')} />}
-        {!showFiles && (
+        {!isNarrow && showFiles && <div className="resize-handle" onMouseDown={handleMouseDown('sidebar')} />}
+        {!isNarrow && !showFiles && (
           <button
+            type="button"
             className="sidebar-show-btn"
             onClick={() => setShowFiles(true)}
-            title="Buka explorer"
-          >☰</button>
+            title={t('panel.openExplorer')}
+            aria-label={t('panel.openExplorer')}
+          ><span aria-hidden="true">☰</span></button>
         )}
 
         {/* CENTER: Chat (primary) — takes remaining space */}
-        <div className={`chat-side ${!showWorkspace ? 'chat-side-full' : ''}`}>
-          <ChatPanel key={workspacePath} socket={socket} workspaceOpen={true} providerVersion={providerVersion} onToolCallsChange={handleToolCallsChange} onToolsRunning={handleToolsRunning} onFileChanged={handleFileChanged} onFileAboutToChange={snapshotFile} />
+        {(isNarrow ? mobileView === 'chat' : true) && (
+        <div className={`chat-side ${!showWorkspace || isNarrow ? 'chat-side-full' : ''}`}>
+          <ChatPanel key={`${activeWs?.type || 'local'}:${workspacePath}`} socket={socket} connected={connected} workspaceOpen={!!activeWs} providerVersion={providerVersion} onToolCallsChange={handleToolCallsChange} onToolsRunning={handleToolsRunning} onFileChanged={handleFileChanged} onFileAboutToChange={snapshotFile} onOpenFile={handleOpenFileInEditor} onOpenPreview={openPreview} />
         </div>
+        )}
 
         {/* RIGHT: Workspace panel (toggleable) */}
-        {showWorkspace && <div className="resize-handle" onMouseDown={handleMouseDown('workspace')} />}
-        {showWorkspace && (
-          <div className="workspace-side" style={workspaceWidth > 0 ? { width: workspaceWidth, minWidth: workspaceWidth, flex: 'none' } : undefined}>
-            <div className="tab-bar">
-              <button className={`tab ${activeTab === 'preview' ? 'active' : ''}`} onClick={() => setActiveTab('preview')}>🖥️ Preview</button>
-              <button className={`tab ${activeTab === 'code' ? 'active' : ''}`} onClick={() => setActiveTab('code')}>📝 Code</button>
-              <button className={`tab ${activeTab === 'tools' ? 'active' : ''}`} onClick={() => setActiveTab('tools')}>🔧 Tools</button>
-              <button className={`tab ${activeTab === 'explore' ? 'active' : ''}`} onClick={() => setActiveTab('explore')}>🔍 Explore</button>
-              <button className={`tab ${activeTab === 'memory' ? 'active' : ''}`} onClick={() => setActiveTab('memory')}>🧠 Memory</button>
-              <button className={`tab ${activeTab === 'learning' ? 'active' : ''}`} onClick={() => setActiveTab('learning')}>🎓 Learning</button>
-              <button className="tab tab-close" onClick={() => setShowWorkspace(false)} title="Close panel">✕</button>
+        {!isNarrow && showWorkspace && <div className="resize-handle" onMouseDown={handleMouseDown('workspace')} />}
+        {(isNarrow ? mobileView === 'workspace' : showWorkspace) && (
+          <div className="workspace-side" style={!isNarrow && workspaceWidth > 0 ? { width: workspaceWidth, minWidth: workspaceWidth, flex: 'none' } : undefined}>
+            <div className="tab-bar" role="tablist" aria-label={t('panel.workspace')}>
+              {([
+                ['preview', '🖥️', t('tab.preview')],
+                ['code', '📝', t('tab.code')],
+                ['tools', '🔧', t('tab.tools')],
+                ['explore', '🔍', t('tab.explore')],
+                ['memory', '🧠', t('tab.memory')],
+                ['learning', '🎓', t('tab.learning')],
+              ] as [WorkspaceTab, string, string][]).map(([id, icon, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === id}
+                  className={`tab ${activeTab === id ? 'active' : ''}`}
+                  onClick={() => setActiveTab(id)}
+                >
+                  <span aria-hidden="true">{icon}</span> {label}
+                </button>
+              ))}
+              {!isNarrow && (
+                <button
+                  type="button"
+                  className="tab tab-close"
+                  onClick={() => setShowWorkspace(false)}
+                  title={t('panel.closeWorkspacePanel')}
+                  aria-label={t('panel.closeWorkspacePanel')}
+                ><span aria-hidden="true">✕</span></button>
+              )}
             </div>
 
             <div className="workspace-content">
               {/* Preview */}
               <div style={{ display: activeTab === 'preview' ? 'block' : 'none', height: '100%' }}>
-                <PreviewPanel />
+                <PreviewPanel autoUrl={previewUrl} workspaceKey={workspacePath} />
               </div>
 
               {/* Code: editor + diff view */}
@@ -883,7 +1095,7 @@ export default function App() {
                           </button>
                         ))}
                       </div>
-                      <button className="diff-bar-clear" onClick={() => setDiffs([])} title="Clear diffs">✕</button>
+                      <button type="button" className="diff-bar-clear" onClick={() => setDiffs([])} title="Clear diffs" aria-label="Clear diffs"><span aria-hidden="true">✕</span></button>
                     </div>
                   )}
 
@@ -922,7 +1134,7 @@ export default function App() {
 
               {/* Tools: activity log */}
               {activeTab === 'tools' && (
-                <ToolsPanel toolCalls={toolCalls} onClear={() => setToolCalls([])} />
+                <ToolsPanel toolCalls={toolCalls} onClear={() => setToolCalls([])} onOpenFile={handleOpenFileInEditor} />
               )}
 
               {/* Explore */}
@@ -936,12 +1148,14 @@ export default function App() {
             </div>
           </div>
         )}
-        {!showWorkspace && (
+        {!isNarrow && !showWorkspace && (
           <button
+            type="button"
             className="workspace-show-btn"
             onClick={() => setShowWorkspace(true)}
-            title="Buka workspace panel"
-          >▣</button>
+            title={t('panel.openWorkspacePanel')}
+            aria-label={t('panel.openWorkspacePanel')}
+          ><span aria-hidden="true">▣</span></button>
         )}
       </div>
     </div>

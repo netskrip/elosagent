@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useT } from '../i18n';
 
 // ── Push to GitHub modal (U16–U20, Phase 2) ────────
 // From a LOCAL workspace: scan for secrets → fill repo name/desc/visibility →
@@ -19,6 +20,7 @@ interface SecretFinding {
 }
 
 export default function PushToGitHubModal({ localPath, onClose, onPushed }: Props) {
+  const t = useT();
   const [repoName, setRepoName] = useState('');
   const [description, setDescription] = useState('');
   const [isPrivate, setIsPrivate] = useState(true);
@@ -33,12 +35,27 @@ export default function PushToGitHubModal({ localPath, onClose, onPushed }: Prop
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  // .gitignore suggestion (E11)
+  const [gitignoreSuggestion, setGitignoreSuggestion] = useState<{ name: string; content: string } | null>(null);
+  const [addGitignore, setAddGitignore] = useState(true);
+
   // Default repo name = folder name
   useEffect(() => {
     const name = localPath.split(/[\\/]/).pop() || 'project';
     setRepoName(name.toLowerCase().replace(/[^a-z0-9_.-]/g, '-'));
     // Auto scan secrets on mount
     runScan();
+    // Suggest .gitignore if none exists
+    fetch('/api/github/gitignore-suggest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: localPath }),
+    })
+      .then(r => r.json())
+      .then(data => {
+        if (data.suggestion) setGitignoreSuggestion(data.suggestion);
+      })
+      .catch(() => {});
   }, [localPath]);
 
   const runScan = async () => {
@@ -95,6 +112,7 @@ export default function PushToGitHubModal({ localPath, onClose, onPushed }: Prop
           private: isPrivate,
           branch,
           excludePaths: Array.from(excludedFiles),
+          addGitignore: addGitignore && gitignoreSuggestion ? gitignoreSuggestion.content : '',
         }),
       });
       const data = await res.json();
@@ -162,6 +180,20 @@ export default function PushToGitHubModal({ localPath, onClose, onPushed }: Prop
             placeholder="main"
           />
         </div>
+
+        {/* .gitignore suggestion (E11) */}
+        {gitignoreSuggestion && (
+          <div className="push-gitignore">
+            <label className="commit-checkbox">
+              <input
+                type="checkbox"
+                checked={addGitignore}
+                onChange={(e) => setAddGitignore(e.target.checked)}
+              />
+              Add <code>.gitignore</code> {t('push.gitignoreMissing', { name: gitignoreSuggestion.name })}
+            </label>
+          </div>
+        )}
 
         {/* Secret scan results */}
         <div className="push-scan">
