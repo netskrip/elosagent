@@ -163,10 +163,10 @@ function outline(lines: string[]): string[] {
   return out;
 }
 
-function previewRunCommand(content: string, ref: BlockRef): string {
+function previewRunCommand(tool: string, content: string, ref: BlockRef): string {
   const lines = content.split('\n');
   const exitLine = /^Exit \d+:/.test(content) ? lines[0] : null;
-  const parts = [header('run_command', ref, exitLine ? `  ${exitLine}` : '')];
+  const parts = [header(tool, ref, exitLine ? `  ${exitLine}` : '')];
 
   // Errors are the whole point of reading a command log, and in a long build
   // they are drowned out by progress noise. Surface the matching lines
@@ -266,7 +266,8 @@ export function buildPreview(
   ref: BlockRef,
 ): string {
   switch (tool) {
-    case 'run_command':  return previewRunCommand(content, ref);
+    case 'run_command':
+    case 'run_script':   return previewRunCommand(tool, content, ref); // both: errors first, then tail
     case 'read_file':    return previewReadFile(content, ref, String(args.path ?? ''));
     case 'grep':         return previewGrep(content, ref);
     case 'glob':

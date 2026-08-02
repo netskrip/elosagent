@@ -4,6 +4,51 @@
 
 ---
 
+## Harness Efficiency (Stage 3+4) — 2026-08-02: tool schema tetap (KV-cache) + `run_script`
+
+> Lanjutan Stage 1+2, fokus tetap **ekonomi context**. Dua hal: berhenti merusak cache provider, dan berhenti bolak-balik round trip buat kerjaan borongan.
+
+### Added
+- **Tool `run_script`** (grup `core`) — jalanin satu script **JavaScript (ESM)** di workspace, yang balik cuma apa yang di-`console.log`. Dipakai **sebagai ganti** rantai panjang tool call satu-satu waktu harus nyentuh BANYAK file: survei tree, kumpulin statistik, cari semua call site, ubah mekanis puluhan file.
+  - Semua Node builtin + top-level `await` + `fetch`; cwd = root workspace
+  - **Cross-platform** — script JS jalan sama persis di Windows & Unix, beda dengan shell pipeline (relevan banget buat codebase ini yang penuh mapping Unix→PowerShell)
+  - Gate destruktif **sama** dengan `run_command` — script bukan jalan pintas buat lewatin safety net
+  - Output lewat Block Store, preview error-first persis kayak `run_command`
+  - Source disimpan di `.webide/scripts/` buat post-mortem (retensi 50 terakhir, auto-prune)
+- **Cache-integrity guard** — fingerprint schema tool dicek tiap turn di agent loop. Kalau schema berubah di tengah sesi → warning eksplisit di log server. Invariant yang dulu cuma niat baik sekarang bisa ketahuan kalau dilanggar.
+
+### Changed
+- **Tool schema sekarang TETAP dan LENGKAP.** `ALL_TOOL_DEFINITIONS` (di-`Object.freeze`) — 38 tool dikirim di **setiap** call dengan urutan stabil. `getActiveToolDefinitions(groups)` → `getToolDefinitions()` tanpa argumen; itu memang intinya.
+  - **Alasan:** schema duduk di *prefix* request, **sebelum** percakapan. Sekali array-nya berubah, bukan cuma schema yang batal cache — **seluruh transkrip sesudahnya** ikut dihargai penuh lagi. Gating lama hemat ~3,3k token/turn, tapi itu token *cache hit* (~10% harga), sementara satu kali unlock harganya seluruh prompt. Di percakapan 30k token, ruginya lebih dari sepuluh kali lipat — plus satu round trip ekstra tiap unlock.
+  - Ukuran schema penuh: **18,3 KB (~4,6k token)**, tetap hangat di cache sepanjang sesi.
+- **`enable_tools` dihapus dari schema.** Handler-nya tetap ada sebagai shim: kalau model masih manggil karena kebiasaan atau dari transkrip lama, jawabannya berguna (`"semua tool sudah tersedia, panggil langsung"`) — bukan error, dan gak bikin round trip kedua.
+- `TOOL_GROUPS` tetap diekspor tapi **cuma metadata dokumentasi/UI** — gak lagi ngatur apa yang boleh dipanggil.
+- `buildRuntimeTail()` gak lagi nempelin hint grup tool (udah gak relevan).
+- SYSTEM_PROMPT: seksi "Tool groups" → **"Your tools"** (semua tersedia) + seksi baru **"Prefer one script over many tool calls"**.
+
+### Fixed
+- **`process.exit()` motong output script.** Node nulis ke pipe secara asinkron, jadi script yang diakhiri `process.exit()` kehilangan apa pun yang masih di buffer — **senyap dan non-deterministik**. Ketahuan pas test: dari 804 baris cuma 184 yang sampai (**77% hilang**). Sekarang stdout/stderr diarahkan ke **file**, bukan pipe — nulis ke file descriptor itu sinkron, jadi gak ada yang hilang. Bonus: gak ada plafon `maxBuffer` lagi.
+- **stderr child bocor ke console server.** Tiap script yang gagal nyampah ke log backend. Sekarang di-capture, gak di-inherit. `stdin` ditutup juga, biar script yang baca stdin gagal cepat daripada nge-hang.
+- **Header preview `run_script` ketulis `run_command`** — label di-hardcode di `previewRunCommand()`, sekarang pakai nama tool asli.
+
+### Tested
+- `tsc --noEmit` seluruh backend: **identik dengan baseline `main`** — nol type error baru.
+- End-to-end lewat `executeTool` asli:
+  - **Scan 40 file → 94 char masuk context.** Setara 40 round trip `read_file` + 40 isi file yang nyangkut selamanya di context.
+  - Script gagal 7,1 KB → **391 char**, baris `TypeError` terangkat ke atas
+  - Output 124,9 KB → **1.010 char**
+  - Gate destruktif nge-blok `rm -rf /` di dalam script ✅
+  - Timeout (2 detik, infinite loop) balik pesan jelas + output parsial ✅
+  - Top-level await ✅ · code kosong ✅ · script sukses tanpa output ✅
+- Schema: 38 tool, `enable_tools` gak ada di schema ✅, fingerprint stabil lintas call ✅, array beneran frozen (mutasi throw) ✅
+- Prune: 60 script dijalanin → 50 tersimpan ✅, gak ada sisa `.out`/`.err` ✅
+
+### Known
+- `run_script` sengaja **JavaScript saja**, bukan TypeScript — `tsx` cuma devDependency, jadi gak ada di production (`node dist/index.js`). Kalau perlu TS, pakai `run_command` dengan tsx.
+- Stage 5–7 belum: section budget + structured handoff, subagent balikin file + retry wrapper, verification gate deterministik.
+
+---
+
 ## Harness Efficiency (Stage 1+2) — 2026-08-02: eksekusi tool paralel + Block Store (referensi, bukan inline)
 
 > Fokus: bukan nambah fitur, tapi **ekonomi context**. Agent loop mengirim ulang seluruh percakapan tiap iterasi — hasil tool yang di-inline itu dibayar berkali-kali. Prinsip P1/P3/P4 di MULAI.md §6 sekarang benar-benar jalan di jalur hasil tool.
