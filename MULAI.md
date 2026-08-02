@@ -14,7 +14,7 @@ Kalau kamu agent/AI yang baru masuk ke repo ini, urutannya:
 2. Pastikan baseline hijau dulu:
    ```sh
    npm install --ignore-scripts
-   npm test          # harus 71/71 lulus
+   npm test          # harus 134/134 lulus
    npm run build     # harus sukses
    ```
    Kalau salah satu gagal — **perbaiki itu dulu**, jangan tambah fitur.
@@ -52,7 +52,7 @@ Produknya bukan model AI-nya, tapi **harness** di sekelilingnya: streaming chat,
 ```sh
 npm install          # termasuk postinstall Playwright Chromium
 npm run dev          # frontend :3105, backend :7676
-npm test             # Node test runner via tsx — 71 tes fokus
+npm test             # Node test runner via tsx — 134 tes fokus
 npm run build
 ```
 
@@ -132,9 +132,9 @@ elosagent/
 
 **Fase:** Stabilization. Semua fitur inti + GitHub Phase 1–4 backend selesai. Build & test hijau.
 
-**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial) → **M18: Checkpoint UI + perbaikan blank-chat**.
+**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial) → M18: Checkpoint UI + perbaikan blank-chat → **Tes abort back-off + pengumpulan file push (dan perbaikan symlink push)**.
 
-**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (71/71: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state), `npm run build` ✅. CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (134/134: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state + 35 retry/abort + 28 push-file), `npm run build` ✅. Semua tes baru lolos mutation check (21/21 mutasi tertangkap). CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
 
 **Highlight fitur:**
 - **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
@@ -144,6 +144,7 @@ elosagent/
 - **Tools panel:** activity log real-time, auto-open + auto-scroll. Chat tetap bersih (teks saja).
 - **Diff view:** agent edit file → auto-switch ke Code tab, diff hijau `+` / merah `-`. **Reject benar-benar mengembalikan file** (agent sudah menulis ke disk sebelum diff tampil).
 - **Checkpoint UI (M18):** tombol ⟲ di header → daftar checkpoint (label, waktu, hash) + Restore dengan konfirmasi dua langkah. Snapshot otomatis sebelum tiap giliran agent; riwayat **append-only** jadi rollback pun bisa dibatalkan.
+- **Push local aman:** pengumpulan file menolak symlink yang keluar dari folder workspace (link ke `/etc` dulu ikut ter-upload), tidak pernah recurse ke symlink direktori (loop `sub/loop -> ..` dulu bikin stack habis), dan memangkas direktori yang di-ignore sebelum ditelusuri.
 - **Shell adaptif:** deteksi Git Bash di Windows → perintah Unix jalan langsung. Fallback mapping PowerShell + error hint.
 
 ---
@@ -183,7 +184,7 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 
 - **Tidak ada sandbox.** Perintah shell agent jalan langsung di host dengan permission user. Command guard + checkpoint mengurangi kesalahan, bukan isolasi.
 - **Bootstrap masih bisa di-curl dari mesin yang sama.** Proses lokal tanpa header browser (`Origin`/`Sec-Fetch-Site` absen) lolos gate dan dapat token. Ini **batas yang diterima**: proses semacam itu sudah bisa membaca `~/.elosagent/*` langsung. Yang sudah ditutup adalah jalur *browser* dari halaman loopback port lain.
-- **Belum ada E2E/integrasi.** CI menjalankan `npm test` + `npm run build` di Node 20.x/22.x, tapi tes masih unit-level — belum ada suite integrasi/browser.
+- **Belum ada E2E/integrasi.** Tes masih unit-level — belum ada suite integrasi/browser. Perlu diingat: **CI belum jalan sama sekali** (workflow belum ter-push, §7.5 #1), jadi tiap commit harus diverifikasi manual dengan `npm test` + `npm run build`.
 - Device Flow & perilaku GitHub API **belum diuji dengan kredensial asli**. Jangan log token/device code saat menambah E2E.
 - LFS hanya mengenali pointer dan mencegah edit di UI — **tidak** download/upload objek LFS.
 - Preview file binary/besar dari remote masih terbatas. Push-local bisa meninggalkan repo baru kosong kalau langkah upload berikutnya gagal.
@@ -193,19 +194,25 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 
 ## 7. Prioritas Kerja Berikutnya
 
-> **Update M18 (2026-08-02):** prioritas #2 (perluas tes) berlanjut — sekarang 71 tes, termasuk
-> round-trip checkpoint terhadap git asli. Item "checkpoint belum punya UI" sudah **selesai**.
+> **Update terbaru (2026-08-02):** prioritas #2 (perluas tes) berlanjut — sekarang **134 tes**.
+> Sesi ini menutup abort back-off dan pengumpulan file push, dan menemukan tiga bug nyata di
+> jalur push (symlink keluar workspace ikut ter-upload, loop symlink bikin stack habis,
+> `node_modules` ditelusuri penuh). Item "checkpoint belum punya UI" sudah **selesai**.
 > Prioritas #1 (E2E GitHub berkredensial) **masih terbuka** dan tetap milik user (§7.5 #2).
 > Catatan utang baru: frontend belum punya test runner sendiri — logika murni frontend diuji lewat
 > `backend/test/chatstate.test.ts` yang mengimpor `frontend/src/lib/chatState.ts` langsung.
 > Itu solusi sementara; menambah Vitest di frontend adalah kandidat kuat untuk sesi berikutnya.
 
 1. **E2E GitHub berkredensial** — PAT, semua terminal state Device Flow + `slow_down`, staging/commit, exclusion push-local, repo LFS asli. Jangan log token/device code.
-2. **Perluas tes** di luar unit security — **sisa** yang belum: abort backoff, pengumpulan file
-   push, route GitHub, dan tes integrasi HTTP untuk gate bootstrap/REST.
+2. **Perluas tes** di luar unit security — **sisa** yang belum: route GitHub (handler REST-nya
+   sendiri) dan tes integrasi HTTP untuk gate bootstrap/REST.
    ✅ *Sudah selesai:* timing/race Device Flow (`backend/test/deviceflow.test.ts`, 15 tes offline —
    throttle interval, `slow_down` berlipat, poll konkuren, expiry lokal, terminal state, dan
    jaminan token/device code tidak bocor ke pemanggil).
+   ✅ *Sudah selesai:* abort back-off (`backend/test/retry.test.ts`, 35 tes — status transient vs
+   permanen, jadwal back-off + jitter, exhaustion, dan abort menang dari tiap posisi) dan
+   pengumpulan file push (`backend/test/pushfiles.test.ts`, 28 tes — .gitignore, exclude,
+   biner vs teks, plafon 100MB, symlink).
    ⚠ Tes integrasi HTTP butuh backend hidup; `node-pty` perlu native build, jadi di environment
    agent (`--ignore-scripts`) ini biasanya **tidak bisa dijalankan** — lihat §7.5 no. 3.
 3. **Sandbox / permission model nyata** untuk shell & file tool di host.
@@ -293,14 +300,14 @@ Jangan buang waktu/kredit mencoba ini sendiri — laporkan saja ke user kalau be
 - **v9 (2026-08-02):** `HANDOFF.md` digabung ke sini. **MULAI.md sekarang satu-satunya file yang wajib dibaca saat memulai sesi baru.**
 - **v10 (2026-08-02):** Redesign bootstrap & origin trust (`backend/src/security.ts`, allow-list persis, gate 3 lapis, `strictPort`, timing-safe token) + CI GitHub Actions + `package-lock.json` di-commit (CI pakai `npm ci`). Tes 22/22, build hijau. §3 dirapikan agar sesuai isi repo sebenarnya, §5 & §6 ditulis ulang, §7 dinomori ulang.
 - **v11 (2026-08-02):** Tes scanner rahasia ditambah (pattern, redaksi, traversal/symlink, dan `.gitignore`); perbaikan scanner untuk `.env`, placeholder, dan scope symlink. Tes 29/29, build hijau.
+- **v12 (2026-08-02):** Koreksi dokumen: jumlah tes di §0/§3 disamakan jadi 29, klaim
+  "CI sudah ada" di §4 diperbaiki (workflow belum ter-push), dan ditambah §7.5 (tugas
+  yang hanya bisa dikerjakan user) + §7.6 (cara kerja kalau kredit terbatas).
 - **v13 (2026-08-02):** Tes timing/race Device Flow (15 tes offline) + seam injeksi
   `DeviceFlowDeps` (fetch/clock/connect) di `backend/src/github.ts`; perbaikan: sesi Device Flow
   tidak lagi dibuang sebelum `connect()` sukses, sehingga otorisasi yang sudah diberikan tidak
   hilang kalau identifikasi user gagal. Tes 44/44, build hijau. Koreksi §3 (dokumen yang benar-benar
   ada) dan §8 (`RESEARCH.md` ternyata sudah berisi).
-- **v12 (2026-08-02):** Koreksi dokumen: jumlah tes di §0/§3 disamakan jadi 29, klaim
-  "CI sudah ada" di §4 diperbaiki (workflow belum ter-push), dan ditambah §7.5 (tugas
-  yang hanya bisa dikerjakan user) + §7.6 (cara kerja kalau kredit terbatas).
 - **v14 (2026-08-02):** **M18 — Checkpoint UI + perbaikan blank-chat.** Checkpoint yang sejak M16
   hanya bisa diakses agent kini punya REST endpoint + panel UI (tombol ⟲) dengan Restore
   berkonfirmasi. Validator murni `isValidCheckpointHash`/`sanitizeCheckpointLabel` menjaga input
@@ -310,3 +317,13 @@ Jangan buang waktu/kredit mencoba ini sendiri — laporkan saja ke user kalau be
   (3) tombol Reject pada diff kini benar-benar mengembalikan file, (4) `rollbackTo` tidak lagi
   meng-orphan safety snapshot-nya sendiri (riwayat jadi append-only) sehingga rollback benar-benar
   bisa dibatalkan. Tes 71/71, build hijau. Utang baru: frontend belum punya test runner sendiri.
+- **v15 (2026-08-02):** Tes abort back-off (35) + pengumpulan file push (28) → **134 tes**,
+  semua lolos mutation check (21/21). Seam `RetryDeps` di `agent.ts` dan ekstraksi
+  `collectPushFiles`/`isIgnoredEntry` dari `pushLocalToGitHub`. Tiga perbaikan di jalur push:
+  (1) symlink direktori ke luar workspace dulu ikut ter-upload ke repo baru — terbukti menarik
+  2.635 file dari luar folder saat diukur, sekarang ditolak lewat `lstatSync` + `realpathSync`;
+  (2) loop symlink (`sub/loop -> ..`) dulu recurse sampai stack habis, sekarang symlink direktori
+  tidak pernah ditelusuri (target aslinya sudah dikunjungi); (3) `node_modules` dulu ditelusuri
+  penuh karena pola `node_modules/` tidak cocok dengan path `node_modules` tanpa slash — kini
+  direktori diuji dalam bentuk `dir/` dan dipangkas di depan. Koreksi §6 (klaim CI jalan padahal
+  belum) dan urutan v12/v13 di §11.

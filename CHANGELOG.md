@@ -4,6 +4,47 @@
 
 ---
 
+## Abort Back-off & Push-File Collection Coverage — 2026-08-02
+
+### Added
+- `backend/test/retry.test.ts` (35 tests): the LLM retry loop. Which statuses are transient and
+  which are permanent, the doubling back-off with its jitter band, exhaustion after
+  `MAX_RETRIES`, the 403 translation, and — the part that matters when a user presses Stop —
+  that an abort wins from every position: before the first request, mid-request, during the
+  back-off sleep, and in the gap between two attempts. All timing is injected, so the suite adds
+  well under a second.
+- `backend/test/pushfiles.test.ts` (28 tests): which bytes leave the machine on a push-to-new-repo.
+  Real temp trees, no network and no token — `.gitignore`, the always-excluded list, explicit
+  excludes, binary vs text encoding, the generated `.gitignore`, the 100MB ceiling, and symlinks.
+- Seams and exports so both were testable at all: `RetryDeps` (`sleepFn` / `randomFn` / `warn`) on
+  `createStreamWithRetry`, plus `computeRetryDelay` and `statusOf` in `backend/src/agent.ts`;
+  `collectPushFiles`, `isIgnoredEntry`, `ALWAYS_EXCLUDED_PATHS` and `MAX_PUSH_FILE_BYTES` extracted
+  out of `pushLocalToGitHub` in `backend/src/github.ts`. Production call sites pass nothing and
+  behave exactly as before. Same injected-dependency pattern as `DeviceFlowDeps`.
+
+### Fixed
+- **A symlink could push files from outside the workspace into a brand-new repo.** The walk used
+  `statSync`, which resolves links, so a directory link like `assets -> /etc` was indistinguishable
+  from a real directory and its contents were collected and uploaded. Measured on a scratch tree:
+  2,635 files pulled in from outside the folder. Collection now uses `lstatSync`, resolves each
+  link with `realpathSync`, and skips anything landing outside the workspace root.
+- **A symlink loop walked until the stack gave out.** `sub/loop -> ..` recursed forever — the push
+  died with no usable error. Linked directories are no longer recursed into at all: the target is
+  already visited at its real location, so nothing is lost and the walk always terminates.
+- **The entire `node_modules` tree was traversed on every push.** The `ignore` package does not
+  match a `node_modules/` pattern against the bare path `node_modules`, so the directory looked
+  includable and was walked in full, with each file discarded individually. Directories are now
+  tested in their `dir/` form and pruned at the top. No change to what ships — only to how much
+  work happens first, which on a real project is the difference between hundreds of `stat` calls
+  and hundreds of thousands.
+
+### Docs
+- §6 claimed CI runs `npm test` + `npm run build` on Node 20.x/22.x. It does not — the workflow
+  file has never been pushed (§7.5 #1), and §4 already said so. The two now agree.
+- §11 had v13 listed above v12; reordered.
+
+---
+
 ## Checkpoint UI + Blank-Chat Fixes (M18) — 2026-08-02
 
 ### Added

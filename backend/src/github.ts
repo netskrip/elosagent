@@ -1,7 +1,11 @@
 import { Octokit } from 'octokit';
 import { homedir } from 'os';
-import { join } from 'path';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { join, relative, isAbsolute } from 'path';
+import {
+  existsSync, mkdirSync, readFileSync, writeFileSync,
+  readdirSync, statSync, lstatSync, realpathSync,
+} from 'fs';
+import ignore from 'ignore';
 import { randomUUID } from 'crypto';
 
 // ── GitHub Integration (P1.1–P1.7) ─────────────────
@@ -1037,6 +1041,136 @@ export interface PushLocalOptions {
   autoInit?: boolean;         // create repo if it doesn't exist (default true)
 }
 
+export interface CollectedPushFile {
+  path: string;
+  content: string;
+  encoding: 'utf-8' | 'base64';
+}
+
+/** Never pushed, whatever .gitignore says — heavy build output and secrets. */
+export const ALWAYS_EXCLUDED_PATHS = ['node_modules/', '.git/', 'dist/', 'build/', '.next/', '.webide/', '.env'];
+
+/** GitHub refuses a blob above 100 MB, so there is no point uploading one. */
+export const MAX_PUSH_FILE_BYTES = 100 * 1024 * 1024;
+
+export type CollectPushFilesOptions = Pick<PushLocalOptions, 'excludePaths' | 'includeGitignore' | 'addGitignore'>;
+
+/**
+ * Is this entry excluded? Directories must be tested in their "dir/" form: the
+ * ignore package does not match a `node_modules/` pattern against bare
+ * `node_modules`, so testing only the file form left every ignored directory
+ * looking includable and the walk descended into all of node_modules, throwing
+ * the contents away one file at a time.
+ */
+export function isIgnoredEntry(
+  ig: { ignores(path: string): boolean },
+  rel: string,
+  isDirectory: boolean,
+): boolean {
+  if (!rel) return false;
+  return isDirectory ? ig.ignores(rel + '/') || ig.ignores(rel) : ig.ignores(rel);
+}
+
+/** True when `target` is `root` itself or sits underneath it. */
+function isInsideRoot(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+/**
+ * Walk a local folder and collect everything that should land in the first
+ * remote commit, honouring the root .gitignore, the always-excluded list and
+ * any explicit user excludes.
+ *
+ * Split out of pushLocalToGitHub so the selection rules can be tested without a
+ * network, a token, or a repo — this decides what leaves the user's machine, so
+ * "probably right" is not good enough.
+ */
+export function collectPushFiles(
+  localFolder: string,
+  options: CollectPushFilesOptions = {},
+): CollectedPushFile[] {
+  const ig = ignore();
+
+  const gitignorePath = join(localFolder, '.gitignore');
+  try {
+    if (options.includeGitignore !== false && statSync(gitignorePath).isFile()) {
+      ig.add(readFileSync(gitignorePath, 'utf-8'));
+    }
+  } catch { /* no .gitignore — fine */ }
+  ig.add(ALWAYS_EXCLUDED_PATHS);
+  for (const ex of options.excludePaths || []) ig.add(ex);
+
+  // Symlinks are resolved against the REAL root: /tmp and /tmp/../tmp must not
+  // be treated as different places when deciding whether a link escapes.
+  let rootReal: string;
+  try { rootReal = realpathSync(localFolder); } catch { rootReal = localFolder; }
+
+  const files: CollectedPushFile[] = [];
+
+  const take = (rel: string, full: string, size: number) => {
+    if (size > MAX_PUSH_FILE_BYTES) return;
+    const buf = readFileSync(full);
+    const isBin = buf.includes(0);
+    files.push({
+      path: rel,
+      content: isBin ? buf.toString('base64') : buf.toString('utf-8'),
+      encoding: isBin ? 'base64' : 'utf-8',
+    });
+  };
+
+  const walk = (dir: string) => {
+    let entries: string[];
+    try { entries = readdirSync(dir); } catch { return; }
+    for (const name of entries) {
+      const full = join(dir, name);
+      // lstat, not stat: we must know a symlink IS one before following it.
+      let link: { isSymbolicLink(): boolean; isDirectory(): boolean; isFile(): boolean; size: number };
+      try { link = lstatSync(full); } catch { continue; }
+      const rel = relative(localFolder, full).replace(/\\/g, '/');
+
+      if (link.isSymbolicLink()) {
+        // A link may point anywhere. Followed blindly, "assets -> /etc" copies
+        // /etc into a brand-new (possibly public) repo, and "sub/loop -> .."
+        // recurses until the stack gives out. Honour only links that stay
+        // inside the workspace, and never by recursing into them: a linked
+        // directory is already visited at its real location.
+        let realTarget: string;
+        try { realTarget = realpathSync(full); } catch { continue; } // broken link
+        if (!isInsideRoot(rootReal, realTarget)) continue;
+        let target: { isFile(): boolean; size: number };
+        try { target = statSync(full); } catch { continue; }
+        if (!target.isFile()) continue;
+        if (isIgnoredEntry(ig, rel, false)) continue;
+        take(rel, full, target.size);
+        continue;
+      }
+
+      if (link.isDirectory()) {
+        // Test the directory FORM ("dist/"): the ignore package does not match
+        // a "dist/" pattern against bare "dist", so without the slash the whole
+        // of node_modules was walked and discarded one file at a time.
+        if (isIgnoredEntry(ig, rel, true)) continue;
+        walk(full);
+        continue;
+      }
+
+      if (!link.isFile()) continue; // sockets, fifos, devices
+      if (isIgnoredEntry(ig, rel, false)) continue;
+      take(rel, full, link.size);
+    }
+  };
+  walk(localFolder);
+
+  // The UI offers a generated ignore file when the workspace has none. Leave the
+  // local folder untouched; include it in the first remote commit instead.
+  if (options.addGitignore?.trim() && !existsSync(gitignorePath) && !files.some((file) => file.path === '.gitignore')) {
+    files.push({ path: '.gitignore', content: options.addGitignore, encoding: 'utf-8' });
+  }
+
+  return files;
+}
+
 export async function pushLocalToGitHub(
   localFolder: string,
   options: PushLocalOptions,
@@ -1073,53 +1207,7 @@ export async function pushLocalToGitHub(
   }
 
   // 2. Collect files (respect .gitignore + excludes)
-  const { readdirSync, statSync, readFileSync: readF } = await import('fs');
-  const { join: pathJoin, relative: pathRelative } = await import('path');
-  const ignore = (await import('ignore')).default;
-  const ig = ignore();
-
-  // Root .gitignore
-  const gitignorePath = pathJoin(localFolder, '.gitignore');
-  try {
-    if (options.includeGitignore !== false && statSync(gitignorePath).isFile()) {
-      ig.add(readF(gitignorePath, 'utf-8'));
-    }
-  } catch { /* none */ }
-  // Always exclude heavy dirs
-  ig.add(['node_modules/', '.git/', 'dist/', 'build/', '.next/', '.webide/', '.env']);
-  // Explicit excludes from user
-  for (const ex of options.excludePaths || []) ig.add(ex);
-
-  const files: { path: string; content: string; encoding: 'utf-8' | 'base64' }[] = [];
-  const walk = (dir: string) => {
-    let entries: string[];
-    try { entries = readdirSync(dir); } catch { return; }
-    for (const name of entries) {
-      const full = pathJoin(dir, name);
-      let stat: any;
-      try { stat = statSync(full); } catch { continue; }
-      const rel = pathRelative(localFolder, full).replace(/\\/g, '/');
-      if (ig.ignores(rel)) continue;
-      if (stat.isDirectory()) { walk(full); continue; }
-      if (!stat.isFile()) continue;
-      // Skip >100MB (GitHub hard limit)
-      if (stat.size > 100 * 1024 * 1024) continue;
-      const buf = readF(full);
-      const isBin = buf.includes(0);
-      files.push({
-        path: rel,
-        content: isBin ? buf.toString('base64') : buf.toString('utf-8'),
-        encoding: isBin ? 'base64' : 'utf-8',
-      });
-    }
-  };
-  walk(localFolder);
-
-  // The UI offers a generated ignore file when none exists. Keep the local
-  // workspace unchanged; include it in the first remote commit instead.
-  if (options.addGitignore?.trim() && !existsSync(gitignorePath) && !files.some((file) => file.path === '.gitignore')) {
-    files.push({ path: '.gitignore', content: options.addGitignore, encoding: 'utf-8' });
-  }
+  const files = collectPushFiles(localFolder, options);
 
   if (files.length === 0) {
     throw new Error('No files to push (all excluded by .gitignore).');

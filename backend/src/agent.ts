@@ -184,10 +184,24 @@ export function resetToolCallCount(): void {
 // Some OpenAI-compatible gateways (Cloudflare/WAF/rate-limit) intermittently
 // return 403 "Your request was blocked", 429, or 5xx for otherwise-valid
 // requests. Retry with exponential backoff before surfacing the error.
-const RETRYABLE_STATUS = new Set([403, 408, 429, 500, 502, 503, 504]);
-const MAX_RETRIES = 3;
+export const RETRYABLE_STATUS = new Set([403, 408, 429, 500, 502, 503, 504]);
+export const MAX_RETRIES = 3;
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+/** Providers report the code on the SDK error or on a raw response. Read both. */
+export function statusOf(err: any): number | undefined {
+  return err?.status ?? err?.response?.status;
+}
+
+/**
+ * Back-off before retry `attempt` (0-based): 0.5s, 1s, 2s plus up to 300ms of
+ * jitter so a fleet of clients does not resynchronise onto the same retry tick.
+ * Jitter is injected rather than read from Math.random so it can be pinned.
+ */
+export function computeRetryDelay(attempt: number, rand: () => number = Math.random): number {
+  return 500 * Math.pow(2, attempt) + Math.floor(rand() * 300);
+}
+
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -202,7 +216,26 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-async function createStreamWithRetry(client: any, body: any, signal?: AbortSignal): Promise<any> {
+/**
+ * Seams for the retry loop. Production passes nothing and keeps the real clock,
+ * real jitter and real console; tests inject so the suite runs in milliseconds
+ * and the back-off schedule is observable instead of guessed at.
+ */
+export interface RetryDeps {
+  sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
+  randomFn?: () => number;
+  warn?: (message: string) => void;
+}
+
+export async function createStreamWithRetry(
+  client: any,
+  body: any,
+  signal?: AbortSignal,
+  deps: RetryDeps = {},
+): Promise<any> {
+  const sleepFn = deps.sleepFn ?? sleep;
+  const randomFn = deps.randomFn ?? Math.random;
+  const warn = deps.warn ?? ((message: string) => console.warn(message));
   let lastErr: any;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
@@ -211,15 +244,15 @@ async function createStreamWithRetry(client: any, body: any, signal?: AbortSigna
     } catch (err: any) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
       lastErr = err;
-      const status = err?.status ?? err?.response?.status;
-      const retryable = RETRYABLE_STATUS.has(status);
+      const status = statusOf(err);
+      const retryable = RETRYABLE_STATUS.has(status as number);
       if (!retryable || attempt === MAX_RETRIES) break;
-      const delay = 500 * Math.pow(2, attempt) + Math.floor(Math.random() * 300); // 0.5s,1.3s,2.3s (+jitter)
-      console.warn(`[agent] LLM call failed (status ${status}). Retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms...`);
-      await sleep(delay, signal);
+      const delay = computeRetryDelay(attempt, randomFn); // 0.5s,1s,2s (+jitter)
+      warn(`[agent] LLM call failed (status ${status}). Retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms...`);
+      await sleepFn(delay, signal);
     }
   }
-  const status = lastErr?.status ?? lastErr?.response?.status;
+  const status = statusOf(lastErr);
   if (status === 403) {
     throw new Error(
       `Provider blocked the request (403) after ${MAX_RETRIES} retries. ` +
