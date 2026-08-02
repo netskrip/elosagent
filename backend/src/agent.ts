@@ -57,6 +57,24 @@ The following are pre-installed and ready to use. NEVER run install commands for
 - tree-sitter WASM (for repo map)
 If the USER's project needs dependencies (npm install, pip install, etc.), that's fine — but never install ElosAgent's own tools.
 
+## Large tool results — the Block Store (IMPORTANT)
+Your context window is the most expensive resource you have, so large tool outputs are NOT pasted into this conversation. They are written to disk in full and you get a compact preview plus a block id that looks like this:
+
+\`\`\`
+[run_command · b_k3f9a01 · 4382 lines · 198 KB]  Exit 2:
+  ↳ full output: .webide/blocks/b_k3f9a01/result — reopen with read_block(id:"b_k3f9a01")
+\`\`\`
+
+**Nothing is truncated or lost.** The preview is a summary; the block holds everything. Use \`read_block\` to pull back exactly the part you need:
+- \`read_block(id:"b_k3f9a01", grep:"error TS", context:2)\` — find failures in a long build log (BEST first move on a failed command)
+- \`read_block(id:"b_k3f9a01", start:120, end:180)\` — read a specific line range
+- \`read_block(id:"b_k3f9a01", start:-50)\` — read the last 50 lines
+
+When you \`read_file\` a large file you get a **symbol outline** (declarations + line numbers) instead of the raw head. Find the symbol you care about in the outline, then \`read_block\` that line range. Do NOT re-run a tool just to see output you already have — reopen the block, it's far cheaper.
+
+## Call independent tools together
+When several tool calls do not depend on each other, emit them **in the same response** — they execute in parallel. Reading four files or running three greps should be ONE turn, not four. Only chain calls sequentially when a later call genuinely needs an earlier result. This is one of the biggest speed and token wins available to you.
+
 ## Memory Vault (IMPORTANT — use this to persist context across sessions)
 You have a Memory Vault at \`.webide/memory/\` that stores durable context.
 
@@ -161,6 +179,23 @@ When your tool calls exceed 50 in a session, you should save a "handoff" memory 
 - Always tell the user what verification command you ran and whether it passed or failed.
 
 The workspace is at the given path. Use relative paths for file operations.`;
+
+// ── Parallel tool execution ─────────────────────────
+// Tools that are pure reads: no filesystem writes, no shell, no shared
+// singleton state. Only these may run concurrently within one assistant turn.
+// Browser tools are deliberately EXCLUDED — they drive a single shared page,
+// so concurrent calls would race. Same for servers, checkpoints, and anything
+// under learning/memory that appends to a file.
+const PARALLEL_SAFE_TOOLS = new Set([
+  'read_file', 'read_block', 'glob', 'grep', 'list_dir',
+  'repo_map', 'blast_radius', 'search_memory', 'read_memory',
+  'load_skill', 'list_checkpoints', 'check_server', 'analyze_learning',
+]);
+const MAX_PARALLEL_TOOLS = 6;
+
+function isParallelSafe(name: string): boolean {
+  return PARALLEL_SAFE_TOOLS.has(name);
+}
 
 // ── Agent State per invocation ──────────────────────
 let globalToolCallCount = 0;
@@ -583,52 +618,70 @@ export async function runAgent(
       if (reasoningText) assistantMsg.reasoning_content = reasoningText;
       conversation.push(assistantMsg);
 
-      // Execute tools
+      // ── Execute tools ─────────────────────────────────────────
+      // Independent READ-ONLY calls in the same assistant turn run
+      // concurrently; anything that mutates state (writes, shell, browser,
+      // subagents) still runs strictly in order. Consecutive parallel-safe
+      // calls are gathered into batches, so a write that sits between two
+      // reads still happens between them — ordering semantics are preserved.
+      const prepared: Array<{ id: string; name: string; input: Record<string, unknown> }> = toolCalls.map((tc) => {
+        let input: Record<string, unknown> = {};
+        try { input = JSON.parse(tc.args); } catch { input = {}; }
+        return { id: tc.id, name: tc.name, input };
+      });
+
       const toolResults: ToolResult[] = [];
-      for (const tc of toolCalls) {
-        let parsedInput: Record<string, unknown> = {};
-        try { parsedInput = JSON.parse(tc.args); } catch { parsedInput = {}; }
 
-        events.onToolStart(tc.id, tc.name, parsedInput);
-
-        let result: ToolResult;
-        if (tc.name === 'enable_tools') {
+      const runOne = async (c: { id: string; name: string; input: Record<string, unknown> }): Promise<ToolResult> => {
+        if (c.name === 'enable_tools') {
           // Pull a tool group into scope for subsequent turns (P2).
-          const group = String(parsedInput.group || '').trim();
+          const group = String(c.input.group || '').trim();
           if (group && group in ({ memory:1, browser:1, repomap:1, learning:1, agents:1 } as any)) {
             enabledGroups.add(group);
-            result = { tool_use_id: tc.id, content: `Enabled "${group}" tools. They are now available.` };
-          } else {
-            result = { tool_use_id: tc.id, content: `Unknown group "${group}". Valid: memory, browser, repomap, learning, agents.`, is_error: true };
+            return { tool_use_id: c.id, content: `Enabled "${group}" tools. They are now available.` };
           }
-        } else if (tc.name === 'spawn_subagent') {
-          // Handle subagent specially — runs in isolated context, returns summary
+          return { tool_use_id: c.id, content: `Unknown group "${group}". Valid: memory, browser, repomap, learning, agents.`, is_error: true };
+        }
+        if (c.name === 'spawn_subagent') {
+          // Runs in an isolated context and returns only a summary.
           const summary = await runSubagent(
-            parsedInput.task as string,
+            c.input.task as string,
             workspacePath,
             model,
             (msg) => events.onToken(`\n  ↳ ${msg}`),
           );
-          result = { tool_use_id: tc.id, content: `[Sub-agent result]\n${summary}` };
-        } else {
-          // Safety net: if the model calls a gated tool by name, enable its group.
-          const g = groupForTool(tc.name);
-          if (g && g !== 'core') enabledGroups.add(g);
-          result = await executeTool(workspacePath || '', {
-            id: tc.id, name: tc.name, input: parsedInput,
-          });
+          return { tool_use_id: c.id, content: `[Sub-agent result]\n${summary}` };
         }
+        // Safety net: if the model calls a gated tool by name, enable its group.
+        const g = groupForTool(c.name);
+        if (g && g !== 'core') enabledGroups.add(g);
+        return executeTool(workspacePath || '', { id: c.id, name: c.name, input: c.input });
+      };
 
+      const finish = (c: { name: string }, result: ToolResult) => {
         toolResults.push(result);
         events.onToolResult(result.tool_use_id, result.content, !!result.is_error);
         globalToolCallCount++;
-
         // Track consecutive errors for self-correction
-        if (tc.name === 'run_command' && result.is_error) {
-          consecutiveErrors++;
-        } else if (tc.name === 'run_command' && !result.is_error) {
-          consecutiveErrors = 0; // reset on success
+        if (c.name === 'run_command' && result.is_error) consecutiveErrors++;
+        else if (c.name === 'run_command' && !result.is_error) consecutiveErrors = 0;
+      };
+
+      let ti = 0;
+      while (ti < prepared.length) {
+        if (!isParallelSafe(prepared[ti].name)) {
+          const c = prepared[ti++];
+          events.onToolStart(c.id, c.name, c.input);
+          finish(c, await runOne(c));
+          continue;
         }
+        const batch: typeof prepared = [];
+        while (ti < prepared.length && isParallelSafe(prepared[ti].name) && batch.length < MAX_PARALLEL_TOOLS) {
+          batch.push(prepared[ti++]);
+        }
+        for (const c of batch) events.onToolStart(c.id, c.name, c.input);
+        const results = await Promise.all(batch.map(runOne));
+        results.forEach((r, k) => finish(batch[k], r));
       }
 
       // If too many consecutive errors, force strategy change

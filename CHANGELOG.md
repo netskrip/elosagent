@@ -4,6 +4,56 @@
 
 ---
 
+## Harness Efficiency (Stage 1+2) — 2026-08-02: eksekusi tool paralel + Block Store (referensi, bukan inline)
+
+> Fokus: bukan nambah fitur, tapi **ekonomi context**. Agent loop mengirim ulang seluruh percakapan tiap iterasi — hasil tool yang di-inline itu dibayar berkali-kali. Prinsip P1/P3/P4 di MULAI.md §6 sekarang benar-benar jalan di jalur hasil tool.
+
+### Added
+- **`backend/src/blockstore.ts` (baru)** — **Block Store**. Setiap hasil tool yang besar ditulis **UTUH** ke disk (`.webide/blocks/{id}/result` + `meta.json`), dan yang masuk context cuma **preview ringkas + block id**. Fallback ke `~/.elosagent/blocks/` untuk workspace GitHub. Retensi: 400 block terakhir.
+- **Tool `read_block`** (grup `core`) — buka lagi output penuh tool sebelumnya **tanpa re-run**:
+  - `grep` (+ `context` 0-10) — cara tercepat cari error di log panjang
+  - `start`/`end` — baca range baris tertentu
+  - `start` negatif — hitung dari belakang (mis. `start:-50` = 50 baris terakhir)
+  - `max_lines` — batas baris (default 200), output di-clamp 16 KB biar gak bikin bengkak lagi
+- **Preview sadar-tool (P3)** — reduksi sesuai jenis output, bukan potong buta:
+  | Tool | Preview |
+  |---|---|
+  | `run_command` | exit code + **semua baris yang match `/error|fail/` beserta nomor barisnya** + 5 baris terakhir |
+  | `read_file` | **symbol outline** (deklarasi + nomor baris), bukan 400 baris pertama |
+  | `grep` | dikelompokkan per file + jumlah match, 3 contoh per file |
+  | `glob` / `list_dir` | dikelompokkan per direktori + jumlah entry |
+- **Eksekusi tool paralel** — tool call **read-only** yang independen dalam satu turn jalan barengan (`Promise.all`, maks 6). Call yang mengubah state (write, shell, browser, subagent) tetap **serial dan berurutan**.
+- **Safety valve** — kalau preview ternyata > 60% ukuran konten asli (mis. file yang isinya deklarasi semua), konten asli dipakai apa adanya. Preview yang gak menghemat itu cuma bikin rugi dua kali.
+
+### Changed
+- `backend/src/tools.ts`:
+  - `executeTool` sekarang pembungkus tipis di atas `executeToolRaw` + `maybeOffload()` — **satu titik kendali** untuk ukuran output.
+  - **Semua truncation ad-hoc dihapus** dari executor: `read_file` (potong 400 baris), `run_command` (potong 10.000 char stdout / 5.000 char error), `grep` (maks 200 match), `glob` (maks 1.000 file). Executor sekarang balikin output penuh; ukuran diurus di satu tempat.
+  - `TOOL_GROUPS.core` + `read_block`.
+- `backend/src/agent.ts`:
+  - Loop eksekusi tool ditulis ulang: consecutive parallel-safe call dikumpulkan jadi batch, sisanya jalan satu-satu. Urutan hasil tetap sama persis dengan urutan `tool_calls` dari model.
+  - `PARALLEL_SAFE_TOOLS` — whitelist eksplisit. Browser tools **sengaja dikecualikan** (satu page instance dipakai bareng → bakal race).
+  - System prompt: 2 bagian baru — *Block Store* (cara pakai `read_block`) dan *Call independent tools together*.
+
+### Fixed
+- **Data hilang permanen kalau output besar.** Dulu output di atas cap langsung dibuang tanpa jalan balik — satu-satunya opsi agent adalah re-run command dengan flag beda (satu round trip penuh). Sekarang preview cuma ringkasan; payload penuh selalu ada di block.
+- **Error ketimbun noise di log build.** Dulu potongan 10.000 char pertama sering isinya progress log doang, errornya kepotong di ujung. Sekarang baris error diangkat ke atas preview lengkap dengan nomor baris.
+
+### Tested
+- `blockstore.ts` lolos `tsc --noEmit --strict` berdiri sendiri; ketiga file lolos parse esbuild.
+- Test fungsional Block Store: log build 11.258 char → preview **622 char (-94,5%)** dengan 3 baris error terangkat ke atas; `read_block` grep/range/tail/id-invalid semua sesuai harapan.
+- Test algoritma batching (6 skenario): urutan hasil **selalu terjaga**; `write_file` di antara dua `read_file` tidak pernah ikut ke-batch; browser tools selalu serial.
+
+### Known (Stage berikutnya)
+- Stage 3: tool schema fixed + gated execution (sekarang `enable_tools` masih ngerusak KV-cache prefix).
+- Stage 4: tool `run_script` — biar agent bisa nulis satu script yang manggil banyak tool, bukan N round trip.
+- Stage 5: section budget + structured handoff pengganti compaction 24k/400-char.
+- Stage 6: subagent balikin file (bukan cap 200 kata) + retry wrapper + model tiering.
+- Stage 7: verification gate deterministik (`tsc`/test otomatis setelah batch edit).
+- Outline `read_file` masih regex; upgrade ke tree-sitter (`repomap.ts`) nanti.
+
+---
+
 ## GitHub Integration (Phase 3) — 2026-07-31: branch management, pull, history, PR, conflict resolve
 
 ### Added
