@@ -33,6 +33,20 @@
   discrimination, the full repair decision table, feedback rendering, and the runner with an
   injected `exec` (fail-fast ordering, timeout recording, and the rule that an empty check list
   is **not** a pass — a gate with nothing to run must never launder an unverified change).
+- `frontend/src/lib/notifications.ts` + `backend/test/notifications.test.ts` (11 tests): the gate is
+  **visible in chat**. It streams `[Verify] Verifying (typecheck → test → build)…` when it starts and
+  a one-line verdict when it ends, rendered as a compact log line with a 🧪 badge next to the
+  existing checkpoint / harness lines. Full command output stays out of the transcript — it goes to
+  the model, not the user; the user gets the verdict and, when the gate stays red, the warning
+  banner on the final message plus the M18 Restore button.
+
+
+### Fixed
+- New notification types no longer leak into the transcript as raw `[Verify] …` text. The renderer
+  matched a hand-written list of eight types duplicated across two regexes in `ChatPanel.tsx`, so a
+  type added on the backend was silently unrecognised. The parser now derives its pattern from the
+  declared type list and lives in a testable module, with a drift guard asserting every declared
+  type is recognised and has an icon.
 
 ### Changed
 - `backend/src/agent.ts`: gate wired into `runAgent` at the point where the model stops calling

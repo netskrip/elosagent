@@ -614,3 +614,29 @@ Graph orchestrator **tidak** dibangun.
   **setelah** gate gratis ini hijau.
 
 **Backend files: 15** (+verify).
+
+### Catatan lanjutan (2026-08-02) — gate harus kelihatan
+
+Pertanyaan user setelah PR dibuka: *"verifikasi ini ditampilkan ke user atau tidak?"* Jawabannya
+"ya, tapi salah render" — dan itu menunjukkan cacat desain kecil yang layak dicatat.
+
+Backend mengirim `onSystemNotification('verify', …)`, tapi renderer di `ChatPanel.tsx` memakai
+daftar tipe yang **ditulis tangan dan diduplikasi di dua regex**. Tipe `verify` tidak ada di daftar
+itu, jadi status gate bocor ke transkrip sebagai teks mentah `[Verify] …` di dalam bubble chat.
+Fungsional, tapi terlihat seperti bug — dan memang bug.
+
+Perbaikannya bukan sekadar menambah satu kata ke daftar. Pola `[Type]` sekarang **diturunkan dari**
+`SYSTEM_NOTIFICATION_TYPES`, dan parsernya dipindah ke `frontend/src/lib/notifications.ts` supaya
+bisa diuji sama sekali (pola yang sama dengan `chatState.ts`: modul murni, tanpa dependensi,
+diimpor langsung oleh runner backend). Ada drift guard: satu tes menegaskan **setiap** tipe yang
+dideklarasikan pasti dikenali dan punya ikon. Menambah tipe notifikasi baru sekarang satu baris,
+dan kalau lupa, tesnya merah — bukan UI-nya yang diam-diam jelek.
+
+Prinsip yang dikonfirmasi ulang: **daftar yang ditulis tangan di dua tempat akan menyimpang.**
+Sama seperti M17 (directive "MUST" tak menjamin kepatuhan), solusinya struktural, bukan disiplin.
+
+Batasan yang disepakati soal apa yang ditampilkan: user melihat **verdict**, bukan seluruh output
+perintah. Output mentah (sudah dipangkas + diredaksi) dikirim ke model karena model yang harus
+memperbaikinya; user cukup tahu gate hijau/merah, cek mana yang jatuh, dan — kalau tetap merah —
+banner peringatan di pesan akhir plus tombol Restore dari M18. Menumpahkan ribuan baris log tes ke
+chat akan mengubur jawaban asisten, dan itu justru merusak alasan gate ini ada.

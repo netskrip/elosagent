@@ -14,7 +14,7 @@ Kalau kamu agent/AI yang baru masuk ke repo ini, urutannya:
 2. Pastikan baseline hijau dulu:
    ```sh
    npm install --ignore-scripts
-   npm test          # harus 167/167 lulus
+   npm test          # harus 178/178 lulus
    npm run build     # harus sukses
    ```
    Kalau salah satu gagal — **perbaiki itu dulu**, jangan tambah fitur.
@@ -52,7 +52,7 @@ Produknya bukan model AI-nya, tapi **harness** di sekelilingnya: streaming chat,
 ```sh
 npm install          # termasuk postinstall Playwright Chromium
 npm run dev          # frontend :3105, backend :7676
-npm test             # Node test runner via tsx — 167 tes fokus
+npm test             # Node test runner via tsx — 178 tes fokus
 npm run build
 ```
 
@@ -118,6 +118,8 @@ elosagent/
     ├── api.ts               ← bootstrap auth REST + status bootstrap (lihat §5)
     ├── i18n.ts              ← kamus `en` + `id`. Setiap string baru WAJIB ditambah di KEDUANYA
     ├── styles.css           ← tema navy/krem/coral/gold
+    ├── lib/chatState.ts     ← aturan transkrip (murni, diuji dari backend runner)
+    ├── lib/notifications.ts ← parser notifikasi sistem `[Type] …` + ikon/badge (murni, M19)
     └── components/          ← 19 komponen: WorkspaceSelect, GitHubConnect, CommitModal,
                                 PushToGitHubModal, HistoryModal, CreatePRModal, ProviderSetup,
                                 ProviderSettings, EditorPanel, FileTree, ChatPanel, TerminalPanel,
@@ -135,7 +137,7 @@ elosagent/
 
 **Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial) → M18: Checkpoint UI + perbaikan blank-chat → Tes abort back-off + pengumpulan file push (dan perbaikan symlink push) → **M19: Verify Gate (lapis harness)**.
 
-**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (167/167: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state + 35 retry/abort + 28 push-file + 33 verify gate), `npm run build` ✅. Semua tes baru lolos mutation check (21/21 mutasi tertangkap). CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (178/178: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state + 35 retry/abort + 28 push-file + 33 verify gate + 11 notifikasi UI), `npm run build` ✅. Verify gate lolos mutation check (21/21 mutasi tertangkap). CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
 
 **Highlight fitur:**
 - **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
@@ -201,7 +203,7 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 > `DECISIONS.md` 2026-08-02 dan `RESEARCH.md` R12). Konsekuensinya prioritas di bawah ditambah tiga
 > item baru (#3 routing per-fase, #4 eval harness, #5 verifier independen) dengan urutan yang
 > disengaja: **yang paling murah dulu**. Verify Gate (item pertama dari arah ini) sudah **selesai**
-> sesi ini — 167 tes. Yang sengaja **tidak** dibangun: lapis graph/DAG orchestrator; buktinya paling
+> sesi ini — 178 tes. Yang sengaja **tidak** dibangun: lapis graph/DAG orchestrator; buktinya paling
 > lemah dan paling tidak relevan untuk IDE lokal satu pengguna, di mana manusia adalah control flow.
 >
 > **Update sebelumnya (2026-08-02):** prioritas #2 (perluas tes) berlanjut — sekarang **134 tes**.
@@ -362,6 +364,6 @@ Jangan buang waktu/kredit mencoba ini sendiri — laporkan saja ke user kalau be
   keputusan seluruhnya fungsi murni (pola `security.ts`); satu-satunya bagian tak-murni adalah
   `runChecks()` dengan `exec` yang bisa diinjeksi. Prompt "Verification Loop (MANDATORY)" yang lama
   hanya *meminta* model memverifikasi diri — sekarang jadi struktural, dan prompt-nya diturunkan
-  jadi saran kerja + larangan eksplisit menghapus/melemahkan tes. Tes 167/167, build hijau.
+  jadi saran kerja + larangan eksplisit menghapus/melemahkan tes. Tes 178/178, build hijau.
   §7 ditambah tiga item (routing per-fase, eval harness, verifier independen) mengikuti arah baru
   di `DECISIONS.md`; graph/DAG orchestrator secara sadar **tidak** dibangun.

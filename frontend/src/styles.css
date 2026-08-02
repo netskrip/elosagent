@@ -60,6 +60,7 @@ code, pre, .tool-call-name, .tool-call pre {
   --notif-tool: var(--coral);
   --notif-browser: #34d399;
   --notif-checkpoint: #a855f7;
+  --notif-verify: #0d9488;
   --notif-text: var(--text-dim);
 
   --shadow-sm: 0 1px 2px rgba(0,0,0,0.05);
@@ -1042,7 +1043,7 @@ body {
 /* ── System / harness notifications ──────────────────
    Compact, single-line log entries for internal messages such as
    [Harness], [Context], [Memory], [System], [Tool],
-   [Browser], [Checkpoint]. No chat bubble — inline log line
+   [Browser], [Checkpoint], [Verify]. No chat bubble — inline log line
    with a pill badge indicating the notification type.
 
    Messages that carry real chat content alongside a notification tag
@@ -1091,6 +1092,7 @@ body {
 .system-notification-badge-tool { background: var(--coral-dim); color: var(--coral); }
 .system-notification-badge-browser { background: rgba(52, 211, 153, 0.18); color: #1f8f6b; }
 .system-notification-badge-checkpoint { background: rgba(168, 85, 247, 0.16); color: #7e22ce; }
+.system-notification-badge-verify { background: rgba(13, 148, 136, 0.16); color: #0d9488; }
 .system-notification-badge-error { background: rgba(220, 38, 38, 0.12); color: #dc2626; }
 .system-notification-text {
   flex: 1;
@@ -1115,6 +1117,7 @@ body {
 .system-notification-tool { border-left-color: var(--notif-tool); }
 .system-notification-browser { border-left-color: var(--notif-browser); }
 .system-notification-checkpoint { border-left-color: var(--notif-checkpoint); }
+.system-notification-verify { border-left-color: var(--notif-verify); }
 .system-notification-error { border-left-color: var(--danger); background: rgba(220, 38, 38, 0.04); }
 
 /* ── Working indicator ────────────────────────────── */
