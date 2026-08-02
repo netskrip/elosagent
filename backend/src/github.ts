@@ -119,10 +119,22 @@ export function deviceFlowAvailable(): boolean {
   return !!deviceClientId();
 }
 
-export async function deviceFlowStart(): Promise<{ flowId: string; userCode: string; verificationUri: string; expiresIn: number; interval: number }> {
+/**
+ * Seams for tests only. Production callers pass nothing and keep the real global
+ * fetch, the real clock, and the real connectGitHub, so behaviour is unchanged.
+ */
+export interface DeviceFlowDeps {
+  fetchFn?: typeof fetch;
+  now?: () => number;
+  connect?: (token: string) => Promise<GitHubAuth>;
+}
+
+export async function deviceFlowStart(deps: DeviceFlowDeps = {}): Promise<{ flowId: string; userCode: string; verificationUri: string; expiresIn: number; interval: number }> {
+  const doFetch = deps.fetchFn ?? fetch;
+  const nowFn = deps.now ?? Date.now;
   const clientId = deviceClientId();
   if (!clientId) throw new Error('GitHub Device Flow is not configured. Set ELOS_GITHUB_CLIENT_ID on the backend.');
-  const response = await fetch('https://github.com/login/device/code', {
+  const response = await doFetch('https://github.com/login/device/code', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: clientId, scope: 'repo read:user' }),
@@ -134,7 +146,7 @@ export async function deviceFlowStart(): Promise<{ flowId: string; userCode: str
   const interval = Math.max(1, Number(data.interval) || 5);
   const expiresIn = Math.max(1, Number(data.expires_in) || 900);
   const flowId = randomUUID();
-  const now = Date.now();
+  const now = nowFn();
   deviceFlowSession = {
     flowId,
     deviceCode: data.device_code,
@@ -152,13 +164,16 @@ type DeviceFlowPollResult = {
   retryAfter?: number;
 };
 
-export async function deviceFlowPoll(flowId: string): Promise<DeviceFlowPollResult> {
+export async function deviceFlowPoll(flowId: string, deps: DeviceFlowDeps = {}): Promise<DeviceFlowPollResult> {
+  const doFetch = deps.fetchFn ?? fetch;
+  const nowFn = deps.now ?? Date.now;
+  const connect = deps.connect ?? connectGitHub;
   const clientId = deviceClientId();
   const session = deviceFlowSession;
   if (!clientId) throw new Error('GitHub Device Flow is not configured.');
   if (!flowId) throw new Error('flowId required');
   if (!session || session.flowId !== flowId) throw new Error('Device Flow is stale or no longer active.');
-  const now = Date.now();
+  const now = nowFn();
   if (now >= session.expiresAt) {
     deviceFlowSession = null;
     return { status: 'expired' };
@@ -172,22 +187,25 @@ export async function deviceFlowPoll(flowId: string): Promise<DeviceFlowPollResu
   }
   // Reserve the next slot before awaiting GitHub so concurrent polls cannot race.
   session.nextPollAt = now + session.interval * 1000;
-  const response = await fetch('https://github.com/login/oauth/access_token', {
+  const response = await doFetch('https://github.com/login/oauth/access_token', {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: clientId, device_code: session.deviceCode, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }),
   });
   const data: any = await response.json().catch(() => ({}));
   if (data.access_token) {
+    // Keep the session until connect() succeeds: if it throws, the caller can poll
+    // again instead of losing an already-granted authorization.
+    const connected = await connect(data.access_token);
     deviceFlowSession = null;
-    return { status: 'authorized', auth: toPublicGitHubAuth(await connectGitHub(data.access_token)) };
+    return { status: 'authorized', auth: toPublicGitHubAuth(connected) };
   }
   switch (data.error) {
     case 'authorization_pending':
       return { status: 'pending', interval: session.interval };
     case 'slow_down':
       session.interval += 5;
-      session.nextPollAt = Date.now() + session.interval * 1000;
+      session.nextPollAt = nowFn() + session.interval * 1000;
       return { status: 'pending', interval: session.interval };
     case 'access_denied': deviceFlowSession = null; return { status: 'denied' };
     case 'expired_token': deviceFlowSession = null; return { status: 'expired' };

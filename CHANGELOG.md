@@ -4,6 +4,39 @@
 
 ---
 
+## Device Flow Timing & Race Coverage — 2026-08-02
+
+### Added
+- `backend/test/deviceflow.test.ts`: 15 offline Node tests for the GitHub Device Flow — interval
+  normalisation and clamping, local throttling before `nextPollAt`, compounding `slow_down`
+  back-off, concurrent-poll slot reservation, local expiry, every terminal state
+  (`access_denied`, `expired_token`, unknown error), and the guarantee that neither the device
+  code nor the access token appears in anything handed back to the caller.
+- `DeviceFlowDeps` in `backend/src/github.ts`: optional `fetchFn` / `now` / `connect` seams on
+  `deviceFlowStart` and `deviceFlowPoll`, mirroring the injected-reader pattern already used by
+  `detectLfsPatterns`. Production callers pass nothing and keep the real global fetch, real clock
+  and real `connectGitHub`, so runtime behaviour is unchanged.
+
+### Fixed
+- `backend/src/github.ts`: an authorized poll no longer clears `deviceFlowSession` *before*
+  `connectGitHub()` resolves. Previously a failure while identifying the user (network blip, rate
+  limit) discarded both the session and an access token GitHub had already granted, forcing the
+  user to restart authorization from scratch. The session is now dropped only after the exchange
+  succeeds, so the poll can simply be retried.
+- `slow_down` recomputes `nextPollAt` from the injected clock rather than a second `Date.now()`
+  call, removing a small drift between the reserved slot and the widened interval.
+
+### Verified
+- `npm test`: 44/44 passed (29 existing + 15 Device Flow tests).
+- `npm run build`: backend TypeScript and frontend TypeScript/Vite production build passed.
+- Mutation check: removing the pre-await slot reservation, restoring the old session-clearing
+  order, neutralising the `slow_down` widening, and ignoring the local expiry window were each
+  caught by a failing test.
+- No credentialed or network calls are involved; real GitHub Device Flow verification remains a
+  user task (MULAI.md §7.5).
+
+---
+
 ## Secret Scanner Test Hardening — 2026-08-02
 
 ### Added

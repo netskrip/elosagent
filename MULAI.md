@@ -14,7 +14,7 @@ Kalau kamu agent/AI yang baru masuk ke repo ini, urutannya:
 2. Pastikan baseline hijau dulu:
    ```sh
    npm install --ignore-scripts
-   npm test          # harus 29/29 lulus
+   npm test          # harus 44/44 lulus
    npm run build     # harus sukses
    ```
    Kalau salah satu gagal — **perbaiki itu dulu**, jangan tambah fitur.
@@ -52,7 +52,7 @@ Produknya bukan model AI-nya, tapi **harness** di sekelilingnya: streaming chat,
 ```sh
 npm install          # termasuk postinstall Playwright Chromium
 npm run dev          # frontend :3105, backend :7676
-npm test             # Node test runner via tsx — 29 tes fokus
+npm test             # Node test runner via tsx — 44 tes fokus
 npm run build
 ```
 
@@ -81,6 +81,9 @@ elosagent/
 ├── PRD.md                ← spesifikasi produk (opsional, kalau butuh detail scope)
 ├── DECISIONS.md          ← log keputusan arsitektur
 ├── STRESSTEST.md         ← uji ketahanan harness (S1–S15)
+├── RESEARCH.md           ← catatan riset (APPEND ONLY, sudah berisi)
+├── GITHUB_PLAN.md        ← rencana fase integrasi GitHub
+├── UX_IMPLEMENTATION.md  ← catatan implementasi UX
 ├── .github/workflows/ci.yml  ← CI: npm ci → npm test → npm run build (Node 20.x/22.x)
 │                             ⚠ kalau file ini TIDAK ADA di repo, tambahkan manual —
 │                             GitHub App tidak punya izin `workflows` untuk push-nya
@@ -129,9 +132,9 @@ elosagent/
 
 **Fase:** Stabilization. Semua fitur inti + GitHub Phase 1–4 backend selesai. Build & test hijau.
 
-**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI.
+**Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial).
 
-**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (29/29: 5 lama + 17 security + 7 secret scanner), `npm run build` ✅. CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (44/44: 5 lama + 17 security + 7 secret scanner + 15 Device Flow), `npm run build` ✅. CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
 
 **Highlight fitur:**
 - **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
@@ -190,7 +193,13 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 ## 7. Prioritas Kerja Berikutnya
 
 1. **E2E GitHub berkredensial** — PAT, semua terminal state Device Flow + `slow_down`, staging/commit, exclusion push-local, repo LFS asli. Jangan log token/device code.
-2. **Perluas tes** di luar unit security: timing/race Device Flow, abort backoff, pengumpulan file push, route GitHub, dan tes integrasi HTTP untuk gate bootstrap/REST.
+2. **Perluas tes** di luar unit security — **sisa** yang belum: abort backoff, pengumpulan file
+   push, route GitHub, dan tes integrasi HTTP untuk gate bootstrap/REST.
+   ✅ *Sudah selesai:* timing/race Device Flow (`backend/test/deviceflow.test.ts`, 15 tes offline —
+   throttle interval, `slow_down` berlipat, poll konkuren, expiry lokal, terminal state, dan
+   jaminan token/device code tidak bocor ke pemanggil).
+   ⚠ Tes integrasi HTTP butuh backend hidup; `node-pty` perlu native build, jadi di environment
+   agent (`--ignore-scripts`) ini biasanya **tidak bisa dijalankan** — lihat §7.5 no. 3.
 3. **Sandbox / permission model nyata** untuk shell & file tool di host.
 4. **Handling file besar/binary** dan transfer objek Git LFS sungguhan — hanya kalau memang masuk scope produk.
 5. **Pecah modul besar** — `backend/src/index.ts`, `agent.ts`, `frontend/src/App.tsx` masih terlalu besar.
@@ -228,7 +237,7 @@ Jangan buang waktu/kredit mencoba ini sendiri — laporkan saja ke user kalau be
 | `PRD.md` | Hanya kalau ada perubahan keputusan fitur/scope. Tulis ulang bagian yang berubah, jangan hapus. Update `## Versi`. |
 | `DECISIONS.md` | Setiap keputusan arsitektur/desain. Format: `## YYYY-MM-DD — Judul` + `Konteks`, `Opsi`, `Keputusan`, `Alasan`, `Konsekuensi`. |
 | `ARCHITECTURE.md` | Belum dibuat. Isi: struktur folder, data flow, component tree. |
-| `RESEARCH.md` | Belum dibuat (pernah direncanakan). Kalau dibuat: **APPEND ONLY**, entry `### R{n} — Nama Sumber` dengan `**Mekanisme:**` dan `**Kenapa membantu:**`. |
+| `RESEARCH.md` | **Sudah ada** (dokumen hidup, ±727 baris). **APPEND ONLY**, entry `### R{n} — Nama Sumber` dengan `**Mekanisme:**` dan `**Kenapa membantu:**`. Jangan tulis ulang isi lama. |
 
 **Alur menambah fitur:** cek PRD → cek DECISIONS → implementasi → tes + build hijau → update CHANGELOG → update §4/§7 file ini.
 
@@ -276,6 +285,11 @@ Jangan buang waktu/kredit mencoba ini sendiri — laporkan saja ke user kalau be
 - **v9 (2026-08-02):** `HANDOFF.md` digabung ke sini. **MULAI.md sekarang satu-satunya file yang wajib dibaca saat memulai sesi baru.**
 - **v10 (2026-08-02):** Redesign bootstrap & origin trust (`backend/src/security.ts`, allow-list persis, gate 3 lapis, `strictPort`, timing-safe token) + CI GitHub Actions + `package-lock.json` di-commit (CI pakai `npm ci`). Tes 22/22, build hijau. §3 dirapikan agar sesuai isi repo sebenarnya, §5 & §6 ditulis ulang, §7 dinomori ulang.
 - **v11 (2026-08-02):** Tes scanner rahasia ditambah (pattern, redaksi, traversal/symlink, dan `.gitignore`); perbaikan scanner untuk `.env`, placeholder, dan scope symlink. Tes 29/29, build hijau.
+- **v13 (2026-08-02):** Tes timing/race Device Flow (15 tes offline) + seam injeksi
+  `DeviceFlowDeps` (fetch/clock/connect) di `backend/src/github.ts`; perbaikan: sesi Device Flow
+  tidak lagi dibuang sebelum `connect()` sukses, sehingga otorisasi yang sudah diberikan tidak
+  hilang kalau identifikasi user gagal. Tes 44/44, build hijau. Koreksi §3 (dokumen yang benar-benar
+  ada) dan §8 (`RESEARCH.md` ternyata sudah berisi).
 - **v12 (2026-08-02):** Koreksi dokumen: jumlah tes di §0/§3 disamakan jadi 29, klaim
   "CI sudah ada" di §4 diperbaiki (workflow belum ter-push), dan ditambah §7.5 (tugas
   yang hanya bisa dikerjakan user) + §7.6 (cara kerja kalau kredit terbatas).
