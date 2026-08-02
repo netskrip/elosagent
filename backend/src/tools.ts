@@ -33,6 +33,7 @@ import { buildRepoMap, listCodeFiles, renderOverview, blastRadius, RepoMap } fro
 import { recordEvidence, listEvidence, saveCandidate, listCandidates, listRejected, listInstincts, retireInstinct, consolidateInstincts } from './learning';
 import { startServer, stopServer, listServers, getServerLog } from './servers';
 import { createCheckpoint, listCheckpoints, rollbackTo } from './checkpoint';
+import { writeBlock, buildPreview, shouldOffload, readBlock } from './blockstore';
 import {
   isGithubWorkspace, parseGithubWorkspace,
   githubToolReadFile, githubToolWriteFile, githubToolEditFile,
@@ -80,6 +81,25 @@ export const toolDefinitions: ToolDefinition[] = [
           limit: { type: 'number', description: 'Optional: number of lines to read from offset' },
         },
         required: ['path'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_block',
+      description: 'Re-open the FULL output of an earlier tool call. Large tool results are stored on disk and shown to you only as a short preview with a block id (b_…). Nothing is lost — use this to pull back any part of the full payload: a line range, the tail, or every line matching a pattern. Much cheaper than re-running the tool.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Block id from a tool result header, e.g. "b_k3f9a01"' },
+          grep: { type: 'string', description: 'Optional: return only lines matching this pattern (case-insensitive regex). Best way to find an error in a long log.' },
+          context: { type: 'number', description: 'Optional: lines of context around each grep match (0-10, default 0)' },
+          start: { type: 'number', description: 'Optional: 1-indexed first line. Negative counts from the end (e.g. -50 = last 50 lines).' },
+          end: { type: 'number', description: 'Optional: 1-indexed last line' },
+          max_lines: { type: 'number', description: 'Optional: max lines to return (default 200)' },
+        },
+        required: ['id'],
       },
     },
   },
@@ -554,7 +574,7 @@ export const toolDefinitions: ToolDefinition[] = [
 // demand via `enable_tools`. This is lazy-load (P2) applied to tools, mirroring
 // how skills are lazy-loaded (M8).
 export const TOOL_GROUPS: Record<string, string[]> = {
-  core: ['read_file', 'write_file', 'edit_file', 'glob', 'grep', 'run_command', 'list_dir', 'load_skill', 'start_server', 'check_server', 'stop_server', 'checkpoint', 'rollback', 'list_checkpoints'],
+  core: ['read_file', 'read_block', 'write_file', 'edit_file', 'glob', 'grep', 'run_command', 'list_dir', 'load_skill', 'start_server', 'check_server', 'stop_server', 'checkpoint', 'rollback', 'list_checkpoints'],
   memory: ['save_memory', 'search_memory', 'read_memory'],
   browser: ['browser_open', 'browser_find', 'browser_click', 'browser_type', 'browser_console', 'browser_network', 'browser_cookies', 'browser_get_text', 'browser_eval', 'browser_close'],
   repomap: ['repo_map', 'blast_radius'],
@@ -603,7 +623,41 @@ export function groupForTool(name: string): string | null {
 }
 
 // ── Executor ────────────────────────────────────────
+// Public entry point. Runs the tool, then applies the block-store offload
+// layer (P1/P3): anything large is written to disk in full and replaced in
+// the conversation by a compact, tool-aware preview + a block id. This is the
+// single choke point — individual executors stay dumb and return full output.
 export async function executeTool(
+  workspacePath: string,
+  call: ToolCall,
+): Promise<ToolResult> {
+  const raw = await executeToolRaw(workspacePath, call);
+  return maybeOffload(workspacePath, call, raw);
+}
+
+/**
+ * Offload a large result to the block store and swap in a preview.
+ * Never throws — if anything goes wrong the original result passes through.
+ */
+function maybeOffload(workspacePath: string, call: ToolCall, result: ToolResult): ToolResult {
+  try {
+    const content = result.content || '';
+    if (!shouldOffload(call.name, content)) return result;
+    const ref = writeBlock(workspacePath || null, call.name, call.input, content, !!result.is_error);
+    if (!ref) return result; // store unavailable → inline as before
+    const preview = buildPreview(call.name, call.input, content, ref);
+    // Safety valve: a preview is only worth it if it's meaningfully smaller.
+    // For declaration-dense files an outline can approach the size of the file
+    // itself — in that case the agent is better off with the real content for
+    // roughly the same token cost.
+    if (preview.length > content.length * 0.6) return result;
+    return { ...result, content: preview };
+  } catch {
+    return result;
+  }
+}
+
+async function executeToolRaw(
   workspacePath: string,
   call: ToolCall,
 ): Promise<ToolResult> {
@@ -669,6 +723,10 @@ export async function executeTool(
 
     switch (name) {
       case 'read_file':    return execReadFile(workspacePath, id, input);
+      case 'read_block': {
+        const r = readBlock(workspacePath || null, input);
+        return { tool_use_id: id, content: r.content, is_error: r.isError };
+      }
       case 'write_file':   return execWriteFile(workspacePath, id, input);
       case 'edit_file':    return execEditFile(workspacePath, id, input);
       case 'glob':         return execGlob(workspacePath, id, input);
@@ -942,10 +1000,10 @@ function execProposeInstinct(ws: string, id: string, input: Record<string, unkno
 }
 
 // ── Individual executors ───────────────────────────
-// Files bigger than this many lines are NOT dumped whole — the agent gets a
-// head + a nudge to grep or read a specific range (offset/limit). Prevents
-// wasting thousands of tokens reading a 5000-line file to change one line.
-const READ_LARGE_FILE_LINES = 400;
+// NOTE: executors return their FULL output. Size management happens once,
+// centrally, in the block-store offload layer inside executeTool(). Do not add
+// ad-hoc truncation here — truncating at the source destroys data with no
+// recall path, which is exactly what the block store exists to prevent.
 
 async function execReadFile(ws: string, id: string, input: Record<string, unknown>): Promise<ToolResult> {
   const path = input.path as string;
@@ -967,20 +1025,10 @@ async function execReadFile(ws: string, id: string, input: Record<string, unknow
     return { tool_use_id: id, content: `[lines ${start + 1}-${Math.min(end, lines.length)} of ${lines.length}]\n${slice}` };
   }
 
-  // Whole small file → return as-is.
-  if (lines.length <= READ_LARGE_FILE_LINES) {
-    return { tool_use_id: id, content };
-  }
-
-  // Large file → return a head + guidance instead of dumping everything.
-  const head = lines.slice(0, READ_LARGE_FILE_LINES).map((l, i) => `${i + 1}: ${l}`).join('\n');
-  return {
-    tool_use_id: id,
-    content:
-      `${path} is large (${lines.length} lines). Showing first ${READ_LARGE_FILE_LINES} lines.\n` +
-      `To find something specific, use \`grep\` for the symbol, then \`read_file\` with offset/limit to read that range. ` +
-      `Avoid reading the whole file — it wastes tokens.\n\n${head}\n... (${lines.length - READ_LARGE_FILE_LINES} more lines)`,
-  };
+  // Return the whole file. If it's large, the offload layer stores it in full
+  // and hands the agent a symbol outline + block id instead of a blind head —
+  // so the agent can jump straight to the range it actually needs.
+  return { tool_use_id: id, content };
 }
 
 // Detect test files. Warn (not block) when the agent edits them — a common
@@ -1054,9 +1102,7 @@ async function execGlob(ws: string, id: string, input: Record<string, unknown>):
     }
   }
   walk(ws);
-  if (all.length > 1000) {
-    return { tool_use_id: id, content: all.slice(0, 1000).join('\n') + `\n... ${all.length - 1000} more` };
-  }
+  // Full listing — the offload layer collapses it to per-directory counts.
   return { tool_use_id: id, content: all.join('\n') || '(empty)' };
 }
 
@@ -1087,9 +1133,8 @@ async function execGrep(ws: string, id: string, input: Record<string, unknown>):
   }
   walk(ws);
   if (results.length === 0) return { tool_use_id: id, content: `No matches for "${pattern}"` };
-  const max = 200;
-  const out = results.slice(0, max).map(r => `${r.file}:${r.line}: ${r.text}`).join('\n');
-  return { tool_use_id: id, content: out + (results.length > max ? `\n... ${results.length - max} more` : '') };
+  // All matches — the offload layer groups them by file when there are many.
+  return { tool_use_id: id, content: results.map(r => `${r.file}:${r.line}: ${r.text}`).join('\n') };
 }
 
 // Patterns that can cause irreversible damage — require explicit confirmation.
@@ -1143,13 +1188,9 @@ async function execRunCommand(ws: string, id: string, input: Record<string, unkn
       shellOpts.shell = winShell;
     }
     const output = execSync(command, shellOpts) as string;
-    const maxLen = 10000;
-    return {
-      tool_use_id: id,
-      content: output
-        ? (output.length > maxLen ? output.slice(0, maxLen) + `\n... (${output.length - maxLen} more chars)` : output)
-        : '(completed with no output)',
-    };
+    // Full output — the offload layer keeps it on disk and previews the tail
+    // (where errors live) instead of clipping the first 10k chars.
+    return { tool_use_id: id, content: output || '(completed with no output)' };
   } catch (err: any) {
     // Timeout: execSync sets err.code/signal. Kill lingering children by best
     // effort (Windows execSync leaves the process tree) and tell the agent
@@ -1165,7 +1206,7 @@ async function execRunCommand(ws: string, id: string, input: Record<string, unkn
       };
     }
     const msg = (err.stdout || '') + '\n' + (err.stderr || '');
-    const errText = (msg.trim() || err.message).slice(0, 5000);
+    const errText = msg.trim() || err.message;
     
     // Detect Unix commands on Windows — nudge agent to use Windows equivalents
     let hint = '';
