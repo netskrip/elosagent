@@ -82,6 +82,8 @@ elosagent/
 ├── DECISIONS.md          ← log keputusan arsitektur
 ├── STRESSTEST.md         ← uji ketahanan harness (S1–S15)
 ├── .github/workflows/ci.yml  ← CI: npm ci → npm test → npm run build (Node 20.x/22.x)
+│                             ⚠ kalau file ini TIDAK ADA di repo, tambahkan manual —
+│                             GitHub App tidak punya izin `workflows` untuk push-nya
 ├── start.bat / install.bat
 ├── package.json          ← root npm workspaces
 ├── package-lock.json     ← WAJIB di-commit — CI pakai `npm ci`
