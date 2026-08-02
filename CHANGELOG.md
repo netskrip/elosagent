@@ -4,6 +4,54 @@
 
 ---
 
+## Session Recovery — Bootstrap Race & Stale Token — 2026-08-02
+
+### Fixed
+- **A one-second startup race left the whole app permanently unauthorized.** `npm run dev` starts
+  Vite and the backend together. Vite was ready in ~2.7s; the backend bound its port about a second
+  later. The single `initializeApi()` call fired into that gap, got ECONNREFUSED, set
+  `bootstrapStatus = 'unreachable'` and — guarded by `initialized = true` — never tried again. No
+  token was ever obtained, so every subsequent request came back
+  `401 Unauthorized — missing/invalid session token` and the socket handshake was rejected with
+  `Invalid session token`. The tab stayed dead until someone pressed reload. The symptom read as an
+  auth bug; the cause was startup ordering. Bootstrap now retries with backoff
+  (250ms → 500 → 1s → 2s → 4s → 5s ceiling, ±20% jitter) until it succeeds or is refused.
+- **Restarting the backend killed every open tab.** `SESSION_TOKEN` is minted fresh at each boot, so
+  any backend restart — routine under a watching dev server — invalidated the token the page was
+  holding. Every request 401'd and every reconnect was refused, forever. A 401 from `/api/*` now
+  re-bootstraps once (single-flight) and replays the original request; the socket's `auth` is a
+  callback rather than a literal, so reconnect attempts pick up the refreshed token instead of the
+  empty string captured at mount.
+- **The bootstrap banner could never update.** `BootstrapNotice` read `getBootstrapStatus()` during
+  render, which worked only because the status was fixed before first paint. Now that it changes in
+  the background, the component subscribes via `useSyncExternalStore` — otherwise a recovered app
+  would keep showing "could not reach the backend".
+
+### Added
+- `frontend/src/lib/bootstrap.ts`: the retry policy as pure functions — `classifyBootstrap`,
+  `bootstrapDelayMs`, `runBootstrapLoop`, `isStaleTokenError`, `shouldRefreshToken`. Same split as
+  `security.ts` and `chatState.ts`: the decisions live somewhere they can be tested without a
+  browser, a server, or a real clock.
+- `backend/test/bootstrap.test.ts` (24 tests): connection-refused is transient and 403 is fatal,
+  the backoff schedule and its jitter band, the overflow guard (`2 ** 1024` is `Infinity`, and
+  `Infinity * 0.2` is `NaN` — a tab left open against a dead backend would hang), a replay of the
+  real failure where the backend appears 1.3s late, and that a 401 refresh cannot loop.
+
+### Changed
+- `initializeApi({ waitMs })` holds first paint for at most 2.5s instead of awaiting a single
+  attempt, then renders and keeps retrying underneath.
+- Retrying is unbounded by design. A developer may start the backend a minute after the browser;
+  polling localhost every 5s costs nothing, and self-healing beats a tab that is silently dead.
+- `bootstrap.unreachableBody` and `conn.reasonToken` (both `en` and `id`) no longer instruct the
+  user to reload — the app now recovers on its own, and the copy should not lie about that.
+
+### Deliberately not done
+- The backend was left untouched. Persisting `SESSION_TOKEN` across restarts would also have fixed
+  the stale-token half, but it puts a long-lived secret on disk and weakens the per-boot property
+  the security design leans on. Client-side recovery gets the same result with no new secret at rest.
+
+---
+
 ## Abort Back-off & Push-File Collection Coverage — 2026-08-02
 
 ### Added

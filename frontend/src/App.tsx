@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { io as socketIO, Socket } from 'socket.io-client';
-import { getToken, getBootstrapStatus } from './api';
+import { getToken, getBootstrapStatus, subscribeBootstrap, refreshSessionToken } from './api';
+import { isStaleTokenError } from './lib/bootstrap';
 import FileTree from './components/FileTree';
 import ChatPanel from './components/ChatPanel';
 import type { ToolCallDisplay, FileChange } from './components/ChatPanel';
@@ -82,7 +83,9 @@ function backendWsPath(w: WorkspaceState): string {
 function BootstrapNotice() {
   const t = useT();
   const [dismissed, setDismissed] = useState(false);
-  const status = getBootstrapStatus();
+  // Bootstrap now retries in the background, so the status changes after the
+  // first render. Reading it plainly would leave a stale banner on screen.
+  const status = useSyncExternalStore(subscribeBootstrap, getBootstrapStatus);
   if (dismissed || status === 'ok' || status === 'pending') return null;
   const forbidden = status === 'forbidden';
   return (
@@ -438,7 +441,11 @@ export default function App() {
   useEffect(() => {
     // STRESS_REPORT #1: socket.io handshake must carry the session token
     // (origin check + token check on the backend).
-    const s = socketIO({ auth: { token: getToken() } });
+    // auth as a callback, not a literal: socket.io re-invokes it on every
+    // reconnect attempt, so a token refreshed after a backend restart is
+    // picked up automatically. A literal would pin the token captured at
+    // mount — which is empty when the backend loses the startup race.
+    const s = socketIO({ auth: cb => cb({ token: getToken() }) });
     s.on('connect', () => {
       setConnected(true);
       setConnError(null);
@@ -455,6 +462,10 @@ export default function App() {
     s.on('connect_error', (err: Error) => {
       setConnected(false);
       setConnError(err?.message || 'unknown');
+      // "Invalid session token" is recoverable: fetch a fresh one and let
+      // socket.io's own reconnect pick it up. "Origin not allowed" is not,
+      // so isStaleTokenError() keeps us from looping on a hopeless case.
+      if (isStaleTokenError(err?.message)) void refreshSessionToken();
     });
     setSocket(s);
     return () => { s.disconnect(); };

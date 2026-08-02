@@ -6,7 +6,12 @@ import './styles.css';
 
 async function start(): Promise<void> {
   try {
-    await initializeApi();
+    // Bounded wait. The backend usually trails the dev server by about a second,
+    // so pausing briefly here means the app almost always paints with a token
+    // already in hand. If it takes longer, we render anyway and the bootstrap
+    // loop keeps retrying underneath — the UI heals itself instead of stranding
+    // the tab in a state where every request 401s until a manual reload.
+    await initializeApi({ waitMs: 2500 });
   } catch (error) {
     // Render the app even if the backend is down; its existing connection/error
     // UI can explain the failure and recover once the backend is started.

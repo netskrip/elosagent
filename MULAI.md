@@ -14,7 +14,7 @@ Kalau kamu agent/AI yang baru masuk ke repo ini, urutannya:
 2. Pastikan baseline hijau dulu:
    ```sh
    npm install --ignore-scripts
-   npm test          # harus 134/134 lulus
+   npm test          # harus 158/158 lulus
    npm run build     # harus sukses
    ```
    Kalau salah satu gagal — **perbaiki itu dulu**, jangan tambah fitur.
@@ -52,7 +52,7 @@ Produknya bukan model AI-nya, tapi **harness** di sekelilingnya: streaming chat,
 ```sh
 npm install          # termasuk postinstall Playwright Chromium
 npm run dev          # frontend :3105, backend :7676
-npm test             # Node test runner via tsx — 134 tes fokus
+npm test             # Node test runner via tsx — 158 tes fokus
 npm run build
 ```
 
@@ -114,7 +114,8 @@ elosagent/
 │
 └── frontend/src/
     ├── main.tsx, App.tsx    ← root: 3-screen flow (workspace → provider → ide), state semua tab
-    ├── api.ts               ← bootstrap auth REST + status bootstrap (lihat §5)
+    ├── api.ts               ← bootstrap auth REST + retry/refresh token + status (lihat §5)
+    ├── lib/bootstrap.ts     ← kebijakan retry bootstrap (murni, teruji lewat backend/test)
     ├── i18n.ts              ← kamus `en` + `id`. Setiap string baru WAJIB ditambah di KEDUANYA
     ├── styles.css           ← tema navy/krem/coral/gold
     └── components/          ← 19 komponen: WorkspaceSelect, GitHubConnect, CommitModal,
@@ -134,7 +135,7 @@ elosagent/
 
 **Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial) → M18: Checkpoint UI + perbaikan blank-chat → **Tes abort back-off + pengumpulan file push (dan perbaikan symlink push)**.
 
-**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (134/134: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state + 35 retry/abort + 28 push-file), `npm run build` ✅. Semua tes baru lolos mutation check (21/21 mutasi tertangkap). CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (158/158: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state + 35 retry/abort + 28 push-file + 24 bootstrap/sesi), `npm run build` ✅ (tsc backend + tsc frontend + vite build). Semua tes baru lolos mutation check (9/9 mutasi bootstrap tertangkap). CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
 
 **Highlight fitur:**
 - **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
@@ -168,7 +169,9 @@ Ditolak → `403 { error: 'Bootstrap not permitted' }` tanpa alasan/origin (alas
 
 Perbandingan token di gate REST dan handshake socket pakai `crypto.timingSafeEqual` (dengan pengecekan panjang), bukan `!==`.
 
-Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-origin, atau non-API. UI tetap render walau bootstrap gagal — status bootstrap (`ok` / `forbidden` / `unreachable`) diekspos lewat `getBootstrapStatus()` dan ditampilkan sebagai banner yang menjelaskan supaya app dibuka di `http://localhost:3105`.
+Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-origin, atau non-API. UI tetap render walau bootstrap gagal — status bootstrap (`ok` / `forbidden` / `unreachable`) diekspos lewat `getBootstrapStatus()`, di-subscribe lewat `subscribeBootstrap()`, dan ditampilkan sebagai banner penjelas.
+
+**Pemulihan otomatis (wajib dipahami sebelum mengubah bagian ini).** Backend bikin token baru **setiap boot**, dan frontend bisa start lebih dulu daripada backend. Karena itu dua kegagalan diperlakukan sebagai sementara, bukan fatal: (1) bootstrap gagal karena koneksi ditolak → retry back-off 250ms→5s tanpa batas, sampai berhasil atau ditolak 403; (2) `401` dari `/api/*` → ambil token baru sekali (single-flight) lalu ulang request aslinya. `403` pada bootstrap tetap fatal — origin tidak dipercaya, menunggu tidak mengubah apa pun. Socket.IO memakai `auth` berbentuk callback supaya tiap percobaan reconnect membaca token terbaru. Kebijakannya ada di `frontend/src/lib/bootstrap.ts` (fungsi murni) dan diuji di `backend/test/bootstrap.test.ts`.
 
 > ⚠️ Ini **penjaga app lokal, bukan security boundary**. Lihat §6 untuk batas yang tersisa.
 
@@ -194,7 +197,11 @@ Wrapper fetch **sengaja tidak menyentuh** request Vite/HMR, websocket, cross-ori
 
 ## 7. Prioritas Kerja Berikutnya
 
-> **Update terbaru (2026-08-02):** prioritas #2 (perluas tes) berlanjut — sekarang **134 tes**.
+> **Update terbaru (2026-08-02):** prioritas #2 (perluas tes) berlanjut — sekarang **158 tes**.
+> Sesi terakhir memperbaiki bug start-up yang bikin seluruh app tampak "Unauthorized": frontend
+> kalah cepat dari backend saat `npm run dev`, bootstrap sekali-jalan gagal, dan tidak pernah
+> dicoba lagi — tab mati sampai di-reload manual. Sekarang bootstrap retry dengan back-off dan
+> 401 memicu ambil token baru + replay, jadi restart backend tidak lagi mematikan tab.
 > Sesi ini menutup abort back-off dan pengumpulan file push, dan menemukan tiga bug nyata di
 > jalur push (symlink keluar workspace ikut ter-upload, loop symlink bikin stack habis,
 > `node_modules` ditelusuri penuh). Item "checkpoint belum punya UI" sudah **selesai**.
@@ -317,6 +324,16 @@ Jangan buang waktu/kredit mencoba ini sendiri — laporkan saja ke user kalau be
   (3) tombol Reject pada diff kini benar-benar mengembalikan file, (4) `rollbackTo` tidak lagi
   meng-orphan safety snapshot-nya sendiri (riwayat jadi append-only) sehingga rollback benar-benar
   bisa dibatalkan. Tes 71/71, build hijau. Utang baru: frontend belum punya test runner sendiri.
+- **v16 (2026-08-02):** Pemulihan sesi otomatis → **158 tes** (24 baru, mutation check 9/9).
+  Tiga bug: (1) balapan start-up — Vite siap ~2,7s, backend bind port ~1s setelahnya, bootstrap
+  sekali-jalan kena ECONNREFUSED lalu **tidak pernah** dicoba lagi, jadi semua request dijawab
+  `401 Unauthorized — missing/invalid session token` dan handshake socket ditolak; gejalanya
+  terlihat seperti bug auth padahal soal urutan start. (2) Restart backend mematikan semua tab
+  karena token di-mint ulang tiap boot — kini `401` memicu bootstrap ulang + replay, dan `auth`
+  socket jadi callback supaya reconnect memakai token terbaru. (3) `BootstrapNotice` membaca
+  status saat render sehingga banner tidak pernah ikut berubah — sekarang `useSyncExternalStore`.
+  Backend sengaja tidak disentuh: menyimpan token lintas restart akan menaruh secret di disk dan
+  melemahkan properti per-boot. Kebijakan retry diekstrak ke `frontend/src/lib/bootstrap.ts`.
 - **v15 (2026-08-02):** Tes abort back-off (35) + pengumpulan file push (28) → **134 tes**,
   semua lolos mutation check (21/21). Seam `RetryDeps` di `agent.ts` dan ekstraksi
   `collectPushFiles`/`isIgnoredEntry` dari `pushLocalToGitHub`. Tiga perbaikan di jalur push:
