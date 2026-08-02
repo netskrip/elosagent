@@ -4,6 +4,58 @@
 
 ---
 
+## M20 — Provider failure policy — 2026-08-02
+
+### Added
+- `backend/src/llmerror.ts`: provider failures are now **classified before they are retried**.
+  HTTP 429 is the reason this exists — it means "slow down" (waiting works) and it also means
+  "your account is out of credit" (waiting is pointless). The old policy retried both four times
+  and then printed the raw provider string. The status code narrows a failure down; the provider's
+  error code and message decide. Thirteen kinds, each with its own attempt budget: `quota`, `auth`,
+  `permission`, `not_found`, `context_length` and `bad_request` get **zero** retries; `rate_limit`,
+  `overloaded`, `network`, `timeout`, `transient` and `unknown` get a schedule matched to the cause.
+- `Retry-After` is honoured — seconds, milliseconds, HTTP dates, and OpenAI's `6m0s` duration
+  strings — but only **upward**: a provider asking for less than our back-off does not get to keep
+  us hammering a throttled endpoint. Waits are capped at 45s each and 75s total per call, and a
+  wait we cannot afford is *reported* ("the provider wants 6 minutes"), never silently truncated.
+- Network failures are retried at all. They arrive with **no HTTP status**, so the previous
+  status-code policy dropped them instantly — which is the single most common failure for a
+  locally hosted model whose server went away. `ECONNRESET`, `ECONNREFUSED`, `ENOTFOUND`, undici
+  codes hidden on `err.cause`, and bare `fetch failed` are now transient.
+- Retries are **visible**: a `[Provider]` notification names the cause, the wait, and the attempt
+  number ("Rate limited (429) — retrying in 30s (their requested wait), attempt 2 of 4"). A 30
+  second silent wait is indistinguishable from a hang.
+- Failures end in a `ProviderFailure` carrying the classification, so callers can react to the
+  cause and the user reads an instruction instead of a status code — "the account is out of credit
+  or has hit its billing limit; waiting will not fix this — top up, or switch to one of your 2 other
+  providers in Settings" rather than `429 insufficient_quota`.
+- **Context overflow now self-heals.** A prompt the provider rejects as too long triggers one forced
+  compaction and a single retry, instead of losing the turn. Our own token budget evidently
+  disagreed with the provider's, and the provider is the one holding the veto.
+- `backend/test/llmerror.test.ts` (52 tests) and a rewritten `backend/test/retry.test.ts`: the real
+  message shapes from OpenAI, Anthropic, OpenRouter, DeepSeek and local servers; every header
+  format; the full back-off decision table; budget and cap enforcement; and that no advice string
+  is ever empty, unactionable, or missing its punctuation.
+
+### Fixed
+- **Two retry policies were running at once.** `provider.ts` never set `maxRetries`, so the OpenAI
+  SDK was independently retrying 408/409/429/5xx twice underneath our own loop: up to 12 HTTP
+  requests per call, an elapsed time bearing no relation to the back-off we documented, and the SDK
+  quietly retrying billing failures we would rather fail fast on. The SDK's retries are now off
+  (`maxRetries: 0`) and the policy lives in one place.
+- A 403 caused by an edge WAF and a 403 caused by a permission wall are no longer treated
+  identically. The body distinguishes them; only the first is retried.
+
+### Changed
+- `RETRYABLE_STATUS`, `MAX_RETRIES` and `computeRetryDelay` are gone from `agent.ts`, replaced by
+  the classified policy. The old 0.5s/1s/2s schedule was too impatient for a rate limit and too
+  eager for a fatal error; both are now decided per kind. Abort behaviour is unchanged, and its
+  tests were kept verbatim.
+- Total worst case for a failing call is now bounded at ~75s of waiting, and typically 0s for the
+  failures a user actually hits, because those are the fatal ones.
+
+---
+
 ## M19 — Verify Gate (harness layer) — 2026-08-02
 
 ### Added

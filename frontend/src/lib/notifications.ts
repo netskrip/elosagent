@@ -24,6 +24,7 @@ export const SYSTEM_NOTIFICATION_TYPES = [
   'browser',
   'checkpoint',
   'verify',
+  'provider',
   'error',
 ] as const;
 
@@ -114,6 +115,7 @@ const NOTIFICATION_ICONS: Record<SystemNotificationType, string> = {
   browser: '🌐',
   checkpoint: '📍',
   verify: '🧪',
+  provider: '📡',
   error: '❌',
 };
 

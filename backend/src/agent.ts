@@ -1,9 +1,13 @@
-import { getClient } from './provider';
+import { getClient, getActiveProvider, listProviders } from './provider';
 import { executeTool, ToolResult, getActiveToolDefinitions, toolGroupsHint, groupForTool, hasUnixShell } from './tools';
 import { runSubagent } from './subagent';
 import { buildSkillRegistry } from './skills';
 import { readActiveInstincts, readBestSkill } from './learning';
 import { createCheckpoint } from './checkpoint';
+import {
+  classifyProviderError, decideRetry, describeFailure, formatRetryNotice,
+  type Classification,
+} from './llmerror';
 import {
   detectProfile, runChecks, decideRepair, formatRepairFeedback, formatVerifySummary,
   type VerifyProfile,
@@ -197,26 +201,16 @@ export function resetToolCallCount(): void {
   lastPromptTokens = 0;
 }
 
-// ── Transient error retry ──────────────────────────
-// Some OpenAI-compatible gateways (Cloudflare/WAF/rate-limit) intermittently
-// return 403 "Your request was blocked", 429, or 5xx for otherwise-valid
-// requests. Retry with exponential backoff before surfacing the error.
-export const RETRYABLE_STATUS = new Set([403, 408, 429, 500, 502, 503, 504]);
-export const MAX_RETRIES = 3;
+// ── Provider failure handling (M20) ────────────────
+// Classification, back-off schedules and user-facing copy live in llmerror.ts
+// (pure and fully tested). This file owns only the orchestration: sleep, abort,
+// telling the user what is happening, and giving up in a useful way.
+//
+// The single most important rule here: a failure that will never succeed is not
+// retried. Being out of credit is not a transient condition, and four polite
+// retries against a dry account only delay the sentence "top up your account".
 
-/** Providers report the code on the SDK error or on a raw response. Read both. */
-export function statusOf(err: any): number | undefined {
-  return err?.status ?? err?.response?.status;
-}
-
-/**
- * Back-off before retry `attempt` (0-based): 0.5s, 1s, 2s plus up to 300ms of
- * jitter so a fleet of clients does not resynchronise onto the same retry tick.
- * Jitter is injected rather than read from Math.random so it can be pinned.
- */
-export function computeRetryDelay(attempt: number, rand: () => number = Math.random): number {
-  return 500 * Math.pow(2, attempt) + Math.floor(rand() * 300);
-}
+export { statusOf } from './llmerror';
 
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
@@ -233,6 +227,35 @@ export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+/** Error thrown once retrying is pointless or exhausted. Carries the verdict. */
+export class ProviderFailure extends Error {
+  readonly classification: Classification;
+  readonly userCanRetry: boolean;
+  readonly attempts: number;
+  constructor(message: string, classification: Classification, userCanRetry: boolean, attempts: number) {
+    super(message);
+    this.name = 'ProviderFailure';
+    this.classification = classification;
+    this.userCanRetry = userCanRetry;
+    this.attempts = attempts;
+  }
+}
+
+/** Names the active provider so a failure message can say who refused and what else is available. */
+export function providerContext(): { providerName?: string; model?: string; otherProviders?: number } {
+  try {
+    const active = getActiveProvider();
+    const total = listProviders().length;
+    return {
+      providerName: active?.name,
+      model: active?.selectedModel,
+      otherProviders: Math.max(0, total - 1),
+    };
+  } catch {
+    return {}; // never let diagnostics break the error path
+  }
+}
+
 /**
  * Seams for the retry loop. Production passes nothing and keeps the real clock,
  * real jitter and real console; tests inject so the suite runs in milliseconds
@@ -242,6 +265,11 @@ export interface RetryDeps {
   sleepFn?: (ms: number, signal?: AbortSignal) => Promise<void>;
   randomFn?: () => number;
   warn?: (message: string) => void;
+  /** Shown to the user while a retry is pending — silence during a 30s wait reads as a hang. */
+  onNotice?: (text: string) => void;
+  /** Names the failure properly in the final message. */
+  context?: { providerName?: string; model?: string; otherProviders?: number };
+  now?: () => number;
 }
 
 export async function createStreamWithRetry(
@@ -253,31 +281,38 @@ export async function createStreamWithRetry(
   const sleepFn = deps.sleepFn ?? sleep;
   const randomFn = deps.randomFn ?? Math.random;
   const warn = deps.warn ?? ((message: string) => console.warn(message));
-  let lastErr: any;
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+  const now = deps.now ?? Date.now;
+
+  let attempt = 0;
+  let waited = 0;
+  let last: Classification | undefined;
+
+  for (;;) {
     if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
     try {
       return await client.chat.completions.create(body, signal ? { signal } : undefined);
     } catch (err: any) {
       if (signal?.aborted || err?.name === 'AbortError') throw err;
-      lastErr = err;
-      const status = statusOf(err);
-      const retryable = RETRYABLE_STATUS.has(status as number);
-      if (!retryable || attempt === MAX_RETRIES) break;
-      const delay = computeRetryDelay(attempt, randomFn); // 0.5s,1s,2s (+jitter)
-      warn(`[agent] LLM call failed (status ${status}). Retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms...`);
-      await sleepFn(delay, signal);
+
+      const c = classifyProviderError(err, now());
+      last = c;
+      const decision = decideRetry(c, attempt, waited, randomFn);
+
+      if (!decision.retry) {
+        const advice = describeFailure(c, { ...deps.context, attempts: attempt, reason: decision.reason });
+        warn(`[agent] provider failure (${c.kind}${c.status ? ` ${c.status}` : ''}) after ${attempt} retr${attempt === 1 ? 'y' : 'ies'}: ${c.providerMessage}`);
+        throw new ProviderFailure(advice.message, c, advice.userCanRetry, attempt);
+      }
+
+      const notice = formatRetryNotice(c, attempt, decision.delayMs);
+      warn(`[agent] ${notice}`);
+      deps.onNotice?.(notice);
+
+      await sleepFn(decision.delayMs, signal);
+      waited += decision.delayMs;
+      attempt++;
     }
   }
-  const status = statusOf(lastErr);
-  if (status === 403) {
-    throw new Error(
-      `Provider blocked the request (403) after ${MAX_RETRIES} retries. ` +
-      `This is usually a temporary gateway/WAF issue on the provider side, not your workspace. ` +
-      `Please try again in a moment.`,
-    );
-  }
-  throw lastErr;
 }
 
 // ── Compaction (P7: one chat = many model sessions) ──
@@ -343,10 +378,13 @@ async function maybeCompact(
   conversation: Message[],
   workspacePath: string | null,
   events: AgentEvents,
+  force = false,
 ): Promise<boolean> {
   // Trigger on real prompt tokens (accurate) OR char estimate (fallback for the
-  // first turn before any usage is known).
-  const overTokens = lastPromptTokens >= COMPACT_TOKEN_BUDGET;
+  // first turn before any usage is known). `force` is the provider telling us
+  // the prompt is too long — its opinion outranks our estimate, which was
+  // evidently wrong or the request would not have been rejected.
+  const overTokens = force || lastPromptTokens >= COMPACT_TOKEN_BUDGET;
   const overChars = convCharSize(conversation) >= COMPACT_CHAR_BUDGET;
   if (!overTokens && !overChars) return false;
   if (conversation.length <= KEEP_RECENT_MESSAGES + 2) return false;
@@ -594,6 +632,7 @@ export async function runAgent(
   // Add user message
   conversation.push({ role: 'user', content: userMessage });
 
+  let recoveredContextOverflow = false;
   let loopCount = 0;
   const MAX_LOOPS = 40;
   // ── Verify gate state (M19) ────────────────────────
@@ -634,15 +673,35 @@ export async function runAgent(
         { role: 'system', content: buildRuntimeTail(workspacePath, isFirstMessage && loopCount === 1, enabledGroups, wantOnboard && loopCount === 1) }, // volatile tail
       ];
 
-      // ── Call LLM (with auto-retry for transient gateway errors) ─────
-      const stream = await createStreamWithRetry(client, {
-        model,
-        messages: messages as any,
-        tools: getActiveToolDefinitions(enabledGroups), // gated: core + enabled groups (P2)
-        stream: true as const,
-        stream_options: { include_usage: true }, // ask provider to send usage in the final chunk
-        max_tokens: 8192,
-      }, signal);
+      // ── Call LLM (classified auto-retry, M20) ───────────────────────
+      // Transient failures are retried with a back-off matched to the cause;
+      // fatal ones (no credit, bad key, unknown model) fail immediately with an
+      // instruction instead of a status code.
+      let stream: any;
+      try {
+        stream = await createStreamWithRetry(client, {
+          model,
+          messages: messages as any,
+          tools: getActiveToolDefinitions(enabledGroups), // gated: core + enabled groups (P2)
+          stream: true as const,
+          stream_options: { include_usage: true }, // ask provider to send usage in the final chunk
+          max_tokens: 8192,
+        }, signal, {
+          onNotice: (text) => events.onSystemNotification?.('provider', text),
+          context: providerContext(),
+        });
+      } catch (err: any) {
+        // The prompt was too long for this model. Our own budget said otherwise,
+        // so trust the provider, compact hard, and try once more — losing a turn
+        // to a context wall when a summary would have saved it is a bad trade.
+        if (err instanceof ProviderFailure && err.classification.kind === 'context_length' && !recoveredContextOverflow) {
+          recoveredContextOverflow = true;
+          events.onSystemNotification?.('provider', 'Prompt exceeded the model context — compacting and retrying once.');
+          const didCompact = await maybeCompact(client, model, conversation, workspacePath, events, true);
+          if (didCompact) { compactedThisTurn = true; continue; }
+        }
+        throw err;
+      }
 
       let fullText = '';
       let reasoningText = '';

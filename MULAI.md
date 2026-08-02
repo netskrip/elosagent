@@ -14,7 +14,7 @@ Kalau kamu agent/AI yang baru masuk ke repo ini, urutannya:
 2. Pastikan baseline hijau dulu:
    ```sh
    npm install --ignore-scripts
-   npm test          # harus 178/178 lulus
+   npm test          # harus 235/235 lulus
    npm run build     # harus sukses
    ```
    Kalau salah satu gagal — **perbaiki itu dulu**, jangan tambah fitur.
@@ -52,7 +52,7 @@ Produknya bukan model AI-nya, tapi **harness** di sekelilingnya: streaming chat,
 ```sh
 npm install          # termasuk postinstall Playwright Chromium
 npm run dev          # frontend :3105, backend :7676
-npm test             # Node test runner via tsx — 178 tes fokus
+npm test             # Node test runner via tsx — 235 tes fokus
 npm run build
 ```
 
@@ -105,6 +105,7 @@ elosagent/
 │   ├── repomap.ts    ← peta struktur repo untuk konteks agent
 │   ├── checkpoint.ts ← checkpoint & rollback perubahan file
 │   ├── verify.ts     ← verify gate: cek project sendiri jadi syarat "selesai" (M19)
+│   ├── llmerror.ts   ← klasifikasi kegagalan provider + kebijakan retry/backoff (M20)
 │   ├── learning.ts   ← instincts + pola koreksi user (P6)
 │   ├── skills.ts     ← skill/workflow yang di-lazy-load (P2)
 │   ├── subagent.ts   ← eksekusi sub-task terisolasi
@@ -137,7 +138,7 @@ elosagent/
 
 **Sudah selesai:** M7–M11 → UI Redesign → Chat persistence → Multi-session + Tools panel + Diff → Multi-workspace tabs → Background Explore → Stress test R1–R3 → GitHub Phase 1 (PAT, browse, staging, commit Tree API) → Phase 2 (push-local + secret scan) → Phase 3 (branch/pull/history/PR/conflict) → Phase 4 backend (Device Flow + LFS attributes) → Build repair + security hardening → Bootstrap/origin trust redesign + CI → Tes timing/race Device Flow (offline, tanpa kredensial) → M18: Checkpoint UI + perbaikan blank-chat → Tes abort back-off + pengumpulan file push (dan perbaikan symlink push) → **M19: Verify Gate (lapis harness)**.
 
-**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (178/178: 5 lama + 17 security + 7 secret scanner + 15 Device Flow + 16 checkpoint + 11 chat-state + 35 retry/abort + 28 push-file + 33 verify gate + 11 notifikasi UI), `npm run build` ✅. Verify gate lolos mutation check (21/21 mutasi tertangkap). CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
+**Verifikasi terakhir (2026-08-02):** copy bersih di `/tmp` — `npm install --ignore-scripts`, `npm test` (235/235: 2 agent + 3 github + 17 security + 7 secret scanner + 15 Device Flow + 17 checkpoint + 10 chat-state + 40 retry/abort + 28 push-file + 33 verify gate + 11 notifikasi UI + 52 klasifikasi error provider), `npm run build` ✅. Verify gate lolos mutation check (21/21). Kebijakan error provider (M20) juga: 9/9 mutasi tertangkap — satu sempat lolos (cek WAF pada 403) dan tesnya ditambah sampai tertangkap. CI **belum aktif di GitHub** — workflow-nya sudah ditulis tapi gagal di-push (GitHub App tidak punya izin `workflows`); lihat §7.5, harus ditambah manual oleh user. **Belum** ada E2E berkredensial, belum ada suite integrasi/browser.
 
 **Highlight fitur:**
 - **Layout:** [Files sidebar navy, resizable] | Chat KIRI (session tabs) | Workspace KANAN (Preview / Code / Tools / Explore / Memory / Learning). Panel drag-resize. Font Inter + JetBrains Mono.
@@ -364,6 +365,6 @@ Jangan buang waktu/kredit mencoba ini sendiri — laporkan saja ke user kalau be
   keputusan seluruhnya fungsi murni (pola `security.ts`); satu-satunya bagian tak-murni adalah
   `runChecks()` dengan `exec` yang bisa diinjeksi. Prompt "Verification Loop (MANDATORY)" yang lama
   hanya *meminta* model memverifikasi diri — sekarang jadi struktural, dan prompt-nya diturunkan
-  jadi saran kerja + larangan eksplisit menghapus/melemahkan tes. Tes 178/178, build hijau.
+  jadi saran kerja + larangan eksplisit menghapus/melemahkan tes. Tes 235/235, build hijau.
   §7 ditambah tiga item (routing per-fase, eval harness, verifier independen) mengikuti arah baru
   di `DECISIONS.md`; graph/DAG orchestrator secara sadar **tidak** dibangun.

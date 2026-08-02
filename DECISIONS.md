@@ -640,3 +640,52 @@ perintah. Output mentah (sudah dipangkas + diredaksi) dikirim ke model karena mo
 memperbaikinya; user cukup tahu gate hijau/merah, cek mana yang jatuh, dan — kalau tetap merah —
 banner peringatan di pesan akhir plus tombol Restore dari M18. Menumpahkan ribuan baris log tes ke
 chat akan mengubur jawaban asisten, dan itu justru merusak alasan gate ini ada.
+
+---
+
+## 2026-08-02 — Kegagalan Provider: Klasifikasi Dulu, Baru Retry (M20)
+
+**Pertanyaan user:** "kalau provider error — akun habis, kredit kurang, dsb — ada auto retry?
+berapa lama? bikin best practice-nya."
+
+**Temuan saat audit kode lama.** Retry sudah ada (`RETRYABLE_STATUS` = 403/408/429/5xx, 3 percobaan,
+0.5s/1s/2s + jitter), abort-nya rapi dan teruji. Tapi ada empat lubang:
+
+1. **Dua kebijakan retry jalan bersamaan.** `provider.ts` tidak pernah menyetel `maxRetries`, dan
+   SDK OpenAI default-nya **2**. Jadi setiap satu percobaan kita = sampai 3 request HTTP; total
+   4 × 3 = **12 request** per panggilan, dan jadwal back-off yang kita tulis di komentar tidak
+   pernah benar-benar terjadi. Ini bug diam-diam yang tak terlihat dari kode kita sendiri.
+2. **429 diperlakukan sebagai satu hal.** Padahal 429 berarti dua hal yang berlawanan: "pelan-pelan"
+   (menunggu berhasil) dan "kredit habis" (menunggu sia-sia). Kasus kedua justru yang paling sering
+   ditemui user. Hasil lama: 12 request, ~3,5 detik hening, lalu string mentah provider di chat.
+3. **Error jaringan tidak di-retry sama sekali** — tidak punya status HTTP, jadi kebijakan berbasis
+   status tidak melihatnya. Ini justru kegagalan paling umum untuk model lokal (server mati/restart),
+   yang notabene target utama produk ini.
+4. **`Retry-After` diabaikan.** Provider bilang "tunggu 30 detik", kita tunggu 2 detik lalu menyerah.
+
+**Keputusan.** Status HTTP **mempersempit**, isi pesan **memutuskan**. Klasifikasi ke 12 jenis
+(`llmerror.ts`, murni + teruji), masing-masing dengan anggaran percobaan sendiri. Yang fatal
+(kredit habis, API key salah, model tidak ada, prompt kelewat panjang, request invalid) dapat
+**nol** retry — gagal cepat dengan instruksi, bukan kode status. Yang transien dapat jadwal yang
+sesuai penyebabnya: rate limit sabar (4s/12s/30s/45s), gateway hiccup cepat (0.5s/1.5s/4s).
+
+**Batas waktu.** Maksimum 45 detik per tidur, 75 detik total per panggilan. `Retry-After` dihormati
+tapi **hanya ke atas** — provider yang minta 1 detik tidak boleh membuat kita menggedor endpoint
+yang sedang throttled. Permintaan tunggu yang melebihi batas **dilaporkan**, bukan dipotong diam-diam:
+"provider minta 6 menit" jauh lebih berguna daripada spinner.
+
+**Yang ditolak:** *auto-failover* ke provider lain saat kredit habis. Menarik, dan infrastrukturnya
+sudah ada (multi-provider CRUD), tapi memindahkan beban biaya ke akun lain tanpa persetujuan eksplisit
+adalah keputusan uang, bukan keputusan teknis. Untuk sekarang pesan errornya menyebut berapa provider
+lain yang tersedia dan menyuruh ganti di Settings. Kalau nanti dibangun, harus opt-in per provider.
+
+**Yang berubah dari tes lama.** `RETRYABLE_STATUS`, `MAX_RETRIES`, `computeRetryDelay` dihapus, dan
+tes yang mengunci jadwal 0.5/1/2s ditulis ulang. Ini **bukan** pelemahan tes: perilakunya memang
+sengaja diganti, dan jumlah tes untuk area ini naik dari 35 → 92. Seluruh tes abort dipertahankan
+apa adanya, karena perilaku abort tidak berubah sedikit pun.
+
+**Mutation check: 9/9 tertangkap — setelah perbaikan.** Awalnya 8/9: menghapus cek WAF pada 403
+lolos, karena tidak ada kasus uji di mana pesan WAF juga mengandung kata izin. Ditambahkan
+(`"Access denied | Cloudflare Ray ID"` → harus tetap transien), dan mutasinya tertangkap. Ini
+persis alasan mutation check dijalankan: suite hijau 235/235 pada percobaan pertama adalah alasan
+untuk curiga, bukan untuk percaya diri.
