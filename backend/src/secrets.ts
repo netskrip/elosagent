@@ -151,3 +151,21 @@ export function groupFindings(findings: SecretFinding[]): { path: string; items:
   }
   return Array.from(map.entries()).map(([path, items]) => ({ path, items }));
 }
+
+/** Infer a conservative starter .gitignore for a local project with none. */
+export function suggestGitignore(folder: string): { name: string; content: string } | null {
+  const existing = join(folder, '.gitignore');
+  try { if (statSync(existing).isFile()) return null; } catch { /* absent */ }
+
+  let names: string[] = [];
+  try { names = readdirSync(folder); } catch { throw new Error('Cannot read project folder'); }
+  const has = (name: string) => names.includes(name);
+  const lines = ['# Dependencies', 'node_modules/', '', '# Environment and local editor files', '.env', '.env.*', '!.env.example', '.webide/', '.DS_Store'];
+  if (has('package.json') || has('vite.config.ts') || has('vite.config.js')) lines.push('', '# Build output', 'dist/', 'build/');
+  if (has('coverage') || has('vitest.config.ts') || has('jest.config.js')) lines.push('', '# Test coverage', 'coverage/');
+  if (has('tsconfig.json')) lines.push('', '# TypeScript build metadata', '*.tsbuildinfo');
+  if (has('requirements.txt') || has('pyproject.toml') || has('Pipfile')) lines.push('', '# Python', '__pycache__/', '*.py[cod]', '.venv/', 'venv/');
+  if (has('Cargo.toml')) lines.push('', '# Rust', 'target/');
+  if (has('go.mod')) lines.push('', '# Go', 'bin/');
+  return { name: '.gitignore', content: `${lines.join('\n')}\n` };
+}

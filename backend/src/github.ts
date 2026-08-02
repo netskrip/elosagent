@@ -2,6 +2,7 @@ import { Octokit } from 'octokit';
 import { homedir } from 'os';
 import { join } from 'path';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { randomUUID } from 'crypto';
 
 // ── GitHub Integration (P1.1–P1.7) ─────────────────
 // PAT auth (token-agnostic), HTTP layer with ETag caching + rate limit
@@ -18,6 +19,14 @@ export interface GitHubAuth {
   avatar: string | null;
   scopes: string[]; // only meaningful for pat-classic
   connectedAt: number;
+}
+
+/** The only GitHub authentication fields safe to serialize to a browser. */
+export type PublicGitHubAuth = Omit<GitHubAuth, 'token'>;
+
+export function toPublicGitHubAuth(value: GitHubAuth): PublicGitHubAuth {
+  const { username, authKind, avatar, scopes, connectedAt } = value;
+  return { username, authKind, avatar, scopes, connectedAt };
 }
 
 export interface RateLimitInfo {
@@ -71,6 +80,7 @@ export interface GitHubFileNode {
   path: string;
   type: 'file' | 'directory';
   children?: GitHubFileNode[];
+  isLfs?: boolean;
 }
 
 // ── Config ─────────────────────────────────────────
@@ -90,6 +100,100 @@ let auth: GitHubAuth | null = null;
 let rateLimit: RateLimitInfo = { remaining: 5000, limit: 5000, resetAt: null };
 let etagCache: Record<string, EtagEntry> = {};
 let octokit: Octokit | null = null;
+
+interface DeviceFlowSession {
+  flowId: string;
+  deviceCode: string;
+  expiresAt: number;
+  interval: number;
+  nextPollAt: number;
+}
+let deviceFlowSession: DeviceFlowSession | null = null;
+
+/** GitHub Device Flow is opt-in: register an OAuth app and set this server-side. */
+function deviceClientId(): string | null {
+  return process.env.ELOS_GITHUB_CLIENT_ID?.trim() || process.env.GITHUB_CLIENT_ID?.trim() || null;
+}
+
+export function deviceFlowAvailable(): boolean {
+  return !!deviceClientId();
+}
+
+export async function deviceFlowStart(): Promise<{ flowId: string; userCode: string; verificationUri: string; expiresIn: number; interval: number }> {
+  const clientId = deviceClientId();
+  if (!clientId) throw new Error('GitHub Device Flow is not configured. Set ELOS_GITHUB_CLIENT_ID on the backend.');
+  const response = await fetch('https://github.com/login/device/code', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, scope: 'repo read:user' }),
+  });
+  const data: any = await response.json().catch(() => ({}));
+  if (!response.ok || !data.device_code || !data.user_code || !data.verification_uri) {
+    throw new Error(data.error_description || data.error || `GitHub Device Flow could not start (HTTP ${response.status}).`);
+  }
+  const interval = Math.max(1, Number(data.interval) || 5);
+  const expiresIn = Math.max(1, Number(data.expires_in) || 900);
+  const flowId = randomUUID();
+  const now = Date.now();
+  deviceFlowSession = {
+    flowId,
+    deviceCode: data.device_code,
+    interval,
+    expiresAt: now + expiresIn * 1000,
+    nextPollAt: now + interval * 1000,
+  };
+  return { flowId, userCode: data.user_code, verificationUri: data.verification_uri, expiresIn, interval };
+}
+
+type DeviceFlowPollResult = {
+  status: 'pending' | 'authorized' | 'expired' | 'denied';
+  auth?: PublicGitHubAuth;
+  interval?: number;
+  retryAfter?: number;
+};
+
+export async function deviceFlowPoll(flowId: string): Promise<DeviceFlowPollResult> {
+  const clientId = deviceClientId();
+  const session = deviceFlowSession;
+  if (!clientId) throw new Error('GitHub Device Flow is not configured.');
+  if (!flowId) throw new Error('flowId required');
+  if (!session || session.flowId !== flowId) throw new Error('Device Flow is stale or no longer active.');
+  const now = Date.now();
+  if (now >= session.expiresAt) {
+    deviceFlowSession = null;
+    return { status: 'expired' };
+  }
+  if (now < session.nextPollAt) {
+    return {
+      status: 'pending',
+      interval: session.interval,
+      retryAfter: Math.max(1, Math.ceil((session.nextPollAt - now) / 1000)),
+    };
+  }
+  // Reserve the next slot before awaiting GitHub so concurrent polls cannot race.
+  session.nextPollAt = now + session.interval * 1000;
+  const response = await fetch('https://github.com/login/oauth/access_token', {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: clientId, device_code: session.deviceCode, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' }),
+  });
+  const data: any = await response.json().catch(() => ({}));
+  if (data.access_token) {
+    deviceFlowSession = null;
+    return { status: 'authorized', auth: toPublicGitHubAuth(await connectGitHub(data.access_token)) };
+  }
+  switch (data.error) {
+    case 'authorization_pending':
+      return { status: 'pending', interval: session.interval };
+    case 'slow_down':
+      session.interval += 5;
+      session.nextPollAt = Date.now() + session.interval * 1000;
+      return { status: 'pending', interval: session.interval };
+    case 'access_denied': deviceFlowSession = null; return { status: 'denied' };
+    case 'expired_token': deviceFlowSession = null; return { status: 'expired' };
+    default: throw new Error(data.error_description || data.error || `GitHub Device Flow polling failed (HTTP ${response.status}).`);
+  }
+}
 
 // ── Persistence helpers ────────────────────────────
 function ensureDirs(): void {
@@ -822,6 +926,83 @@ export function invalidateRepoCache(owner: string, repo: string): void {
   if (changed) persistEtagCache();
 }
 
+// ── Git LFS attributes (E16) ───────────────────────
+/** Parse ordered .gitattributes rules into the patterns currently marked LFS. */
+export function parseLfsPatterns(content: string): string[] | null {
+  const state = new Map<string, boolean>();
+  for (const line of content.split(/\r?\n/)) {
+    const clean = line.trim();
+    if (!clean || clean.startsWith('#')) continue;
+    const [pattern, ...attributes] = clean.split(/\s+/);
+    // Attribute rules are ordered. For the same pattern, the last filter
+    // assignment wins; unrelated attributes leave the previous value intact.
+    for (const attribute of attributes) {
+      if (attribute === 'filter=lfs') state.set(pattern, true);
+      else if (attribute === '-filter' || attribute === '!filter' || attribute === 'filter=!lfs' ||
+        (attribute.startsWith('filter=') && attribute !== 'filter=lfs')) state.set(pattern, false);
+    }
+  }
+  const patterns = [...state].filter(([, enabled]) => enabled).map(([pattern]) => pattern);
+  return patterns.length ? patterns : null;
+}
+
+/** Return .gitattributes patterns whose final filter state is lfs. */
+export async function detectLfsPatterns(
+  owner: string,
+  repo: string,
+  branch: string,
+  loadFile: typeof readRepoFile = readRepoFile,
+): Promise<string[] | null> {
+  let content: string;
+  try { content = (await loadFile(owner, repo, branch, '.gitattributes')).content; }
+  catch (err: any) {
+    if (err?.status === 404 || /not found/i.test(err?.message || '')) return null;
+    throw err;
+  }
+  return parseLfsPatterns(content);
+}
+
+function globToAttributesRegex(glob: string): string {
+  let out = '';
+  for (let i = 0; i < glob.length; i++) {
+    const char = glob[i];
+    if (char === '*') {
+      if (glob[i + 1] === '*') {
+        while (glob[i + 1] === '*') i++;
+        // A **/ segment may match zero or more complete directories.
+        if (glob[i + 1] === '/') { i++; out += '(?:.*/)?'; }
+        else out += '.*';
+      } else out += '[^/]*';
+    } else if (char === '?') out += '[^/]';
+    else if (char === '[') {
+      const close = glob.indexOf(']', i + 1);
+      if (close < 0) out += '\\[';
+      else {
+        let cls = glob.slice(i + 1, close);
+        if (cls.startsWith('!')) cls = '^' + cls.slice(1);
+        out += '[' + cls.replace(/\\/g, '\\\\') + ']';
+        i = close;
+      }
+    } else out += char.replace(/[.\+^${}()|\\]/g, '\\$&');
+  }
+  return out;
+}
+
+/** Match common Git attributes path patterns against a repository-relative path. */
+export function matchesLfs(path: string, pattern: string): boolean {
+  const target = path.replace(/\\/g, '/').replace(/^\/+/, '').replace(/\/+/g, '/');
+  let glob = pattern.trim().replace(/\\/g, '/');
+  if (!glob || glob.startsWith('#') || glob.startsWith('!') || glob.endsWith('/')) return false;
+  const anchored = glob.startsWith('/');
+  if (anchored) glob = glob.slice(1);
+  try {
+    const source = globToAttributesRegex(glob);
+    // Per gitattributes, a slash makes the pattern relative to the attributes
+    // file (root here); without a slash, it matches a basename at any depth.
+    return new RegExp(anchored || glob.includes('/') ? `^${source}$` : `(?:^|/)${source}$`).test(target);
+  } catch { return false; }
+}
+
 // ── Push local workspace to a NEW GitHub repo (U16–U20) ──
 // Creates the repo (if needed) then uploads all files (respecting .gitignore
 // + explicit excludes) in ONE commit via the Git Tree API. Progress callback
@@ -833,6 +1014,8 @@ export interface PushLocalOptions {
   branch?: string;
   excludePaths?: string[];    // extra relative paths to exclude
   includeGitignore?: boolean; // respect root .gitignore (default true)
+  /** Optional generated .gitignore content; added only when the file is absent. */
+  addGitignore?: string;
   autoInit?: boolean;         // create repo if it doesn't exist (default true)
 }
 
@@ -880,7 +1063,7 @@ export async function pushLocalToGitHub(
   // Root .gitignore
   const gitignorePath = pathJoin(localFolder, '.gitignore');
   try {
-    if (statSync(gitignorePath).isFile()) {
+    if (options.includeGitignore !== false && statSync(gitignorePath).isFile()) {
       ig.add(readF(gitignorePath, 'utf-8'));
     }
   } catch { /* none */ }
@@ -913,6 +1096,12 @@ export async function pushLocalToGitHub(
     }
   };
   walk(localFolder);
+
+  // The UI offers a generated ignore file when none exists. Keep the local
+  // workspace unchanged; include it in the first remote commit instead.
+  if (options.addGitignore?.trim() && !existsSync(gitignorePath) && !files.some((file) => file.path === '.gitignore')) {
+    files.push({ path: '.gitignore', content: options.addGitignore, encoding: 'utf-8' });
+  }
 
   if (files.length === 0) {
     throw new Error('No files to push (all excluded by .gitignore).');

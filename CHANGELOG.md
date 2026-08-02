@@ -4,6 +4,32 @@
 
 ---
 
+## Build Repair + Hardening — 2026-08-02
+
+### Added
+- Restored the missing backend Agent, GitHub Device Flow/LFS/generated-gitignore, secrets, and frontend API-bootstrap contracts required by existing callers on `main`.
+- Added focused Node tests for conversation repair and Git attributes detection/matching, wired through `npm test`.
+- Added `HANDOFF.md` with current architecture, run instructions, security model, limitations, and next work.
+
+### Changed
+- Device Flow now uses opaque flow IDs, rejects stale polls, enforces polling intervals server-side, applies GitHub's five-second `slow_down`, and reschedules/cleans up the browser timer safely.
+- All browser-facing GitHub authentication responses use a token-free public shape.
+- Ordered LFS filter cancellation and common Git-attributes path patterns are handled by the backend, which supplies per-file `isLfs`; LFS pointers are shown unchanged in a read-only editor with a separate warning.
+- API bootstrap limits token injection to same-origin `/api/*` fetches, accepts strings/absolute URLs/`Request` objects, leaves Vite/HMR traffic alone, and fails soft while the backend is unavailable.
+
+### Fixed
+- Conversation repair preserves valid multimodal content arrays and assistant `content: null` while removing only broken tool-call/result linkage.
+- Aborting an LLM request interrupts retry backoff immediately.
+- Generated `.gitignore` content is added only if the file is truly absent and not already collected; `includeGitignore: false` behavior remains intact.
+- Restored baseline `frontend/index.html` and `frontend/vite.config.ts`, including the favicon link.
+
+### Verified
+- `npm test`: 5/5 focused tests passed.
+- `npm run build`: backend TypeScript and frontend TypeScript/Vite production build passed.
+- No live GitHub calls, branches, pushes, or PRs were made.
+
+---
+
 ## GitHub Integration (Phase 3) — 2026-07-31: branch management, pull, history, PR, conflict resolve
 
 ### Added

@@ -7,6 +7,7 @@ interface Props {
   onSave: (path: string, content: string) => void;
   onClose: () => void;
   loading?: boolean;
+  readOnly?: boolean;
 }
 
 // Map file extensions to Monaco language IDs
@@ -23,7 +24,7 @@ function detectLang(path: string): string {
   return LANG_MAP[ext] || 'plaintext';
 }
 
-export default function EditorPanel({ filePath, content, onSave, onClose, loading }: Props) {
+export default function EditorPanel({ filePath, content, onSave, onClose, loading, readOnly = false }: Props) {
   const [editorContent, setEditorContent] = useState<string>(content || '');
   const [modified, setModified] = useState(false);
   const editorRef = useRef<any>(null);
@@ -32,16 +33,16 @@ export default function EditorPanel({ filePath, content, onSave, onClose, loadin
   useEffect(() => {
     setEditorContent(content || '');
     setModified(false);
-  }, [filePath, content]);
+  }, [filePath, content, readOnly]);
 
   const saveRef = useRef<() => void>(() => {});
 
   const handleSave = useCallback(() => {
-    if (filePath && editorContent) {
+    if (!readOnly && filePath && editorContent) {
       onSave(filePath, editorContent);
       setModified(false);
     }
-  }, [filePath, editorContent, onSave]);
+  }, [filePath, editorContent, onSave, readOnly]);
 
   saveRef.current = handleSave;
 
@@ -55,9 +56,15 @@ export default function EditorPanel({ filePath, content, onSave, onClose, loadin
   };
 
   const handleChange = (value: string | undefined) => {
+    if (readOnly) return;
     setEditorContent(value || '');
     if (!modified) setModified(true);
   };
+
+  useEffect(() => {
+    editorRef.current?.updateOptions({ readOnly });
+    if (readOnly) setModified(false);
+  }, [readOnly]);
 
   if (!filePath) {
     return (
@@ -79,8 +86,9 @@ export default function EditorPanel({ filePath, content, onSave, onClose, loadin
         <span className="editor-filename">📄 {filePath.split('/').pop() || filePath.split('\\').pop()}</span>
         <span className="editor-path" title={filePath}>{filePath}</span>
         <div className="editor-actions">
+          {readOnly && <span className="editor-readonly">Read only</span>}
           {modified && <span className="editor-modified">Unsaved</span>}
-          <button className="btn btn-sm" onClick={handleSave} disabled={!modified}>
+          <button className="btn btn-sm" onClick={handleSave} disabled={readOnly || !modified}>
             Save
           </button>
           <button className="btn btn-ghost btn-sm" onClick={onClose}>✕</button>
@@ -103,6 +111,7 @@ export default function EditorPanel({ filePath, content, onSave, onClose, loadin
             tabSize: 2,
             automaticLayout: true,
             wordWrap: 'on',
+            readOnly,
           }}
         />
       </div>

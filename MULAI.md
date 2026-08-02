@@ -14,7 +14,7 @@
 - User cukup **mengarahkan** — system yang kerja, belajar, dan makin pintar seiring waktu.
 - **Gak perlu ganti chat & gak perlu ngulang** — compaction + memory vault + instincts.
 
-**Tujuan jangka pendek:** Milestone 0 — skeleton backend + frontend tersambung.
+**Tujuan jangka pendek:** stabilisasi build yang sudah lengkap, penguatan keamanan lokal, CI, dan pengujian GitHub end-to-end.
 
 ---
 
@@ -77,8 +77,8 @@ D:\Elha\elosagent\
 
 ## 3. Status Proyek Saat Ini
 
-- **Fase:** Stabilization + GitHub Integration Phase 1–3 (connect, browse, edit, staging, commit via Tree API, push-local + secret scan, branch/pull/history/PR/conflict). UI minimalist premium.
-- **Roadmap:** ~~M7–M11~~ ✅ → ~~UI Redesign~~ ✅ → ~~Chat persistence~~ ✅ → ~~Multi-session + Tools panel + Diff~~ ✅ → ~~Multi-workspace tabs~~ ✅ → ~~Background Explore~~ ✅ → ~~Stress test R1-R3~~ ✅ → **GitHub Integration Phase 1** ✅ → **Phase 2 (push-local + secret scan)** ✅ → **Phase 3 (branch/pull/history/PR/conflict)** ✅ (→ Phase 4: Device Flow, large file, LFS)
+- **Fase:** Stabilization + GitHub Integration Phase 1–4 backend complete (PAT/device-flow connect, browse, edit, staging, commit, push-local + secret scan, branch/pull/history/PR/conflict, LFS attributes). UI minimalist premium.
+- **Roadmap:** ~~M7–M11~~ ✅ → ~~UI Redesign~~ ✅ → ~~Chat persistence~~ ✅ → ~~Multi-session + Tools panel + Diff~~ ✅ → ~~Multi-workspace tabs~~ ✅ → ~~Background Explore~~ ✅ → ~~Stress test R1-R3~~ ✅ → **GitHub Integration Phase 1** ✅ → **Phase 2 (push-local + secret scan)** ✅ → **Phase 3 (branch/pull/history/PR/conflict)** ✅ → **Phase 4 backend (Device Flow + LFS attributes)** ✅ (large-file/browser E2E remains)
 - **Port:** Frontend `:3105` (ELOS), Backend `:7676`
 - **Layout:** [Files sidebar (dark navy, resizable)] | Chat KIRI (session tabs) | Workspace KANAN (tab: Preview / Code / Tools / **Explore** / Memory / Learning). Panel bisa **drag-resize**. Theme: Navy/Krem/Coral/Gold. Font: Inter + JetBrains Mono.
 - **Frontend components:** 19 (WorkspaceSelect, **GitHubConnect**, **CommitModal**, **PushToGitHubModal**, **HistoryModal**, **CreatePRModal**, ProviderSetup, ProviderSettings, EditorPanel, FileTree, ChatPanel, TerminalPanel, MemoryPanel, PreviewPanel, LearningPanel, ToolsPanel, DiffEditorPanel, **ExplorePanel**)
@@ -86,6 +86,8 @@ D:\Elha\elosagent\
 - **Multi-workspace tabs:** Tab bar di header → buka banyak project sekaligus (local folder ATAU GitHub repo). Setiap tab punya state sendiri (tree, chat, editor, tools, diffs). **Persist 2-lapis**: localStorage + `~/.elosagent/session.json` (survive close browser & ganti browser). GitHub tab persist via localStorage format `gh:owner/repo@branch`.
 - **GitHub Integration (Phase 1):** Connect dengan PAT (classic/fine-grained, detect otomatis). Browse repos → buka sebagai workspace. File tree via GitHub API (recursive + fallback lazy-load kalau truncated). Edit file → masuk **staging buffer** (persisted di `~/.elosagent/staging/`), BUKAN auto-commit. Commit & Push via Git Tree API (batch, atomic, conflict detection pakai baseSha). Agent tools (read_file/write_file/edit_file/glob/grep/list_dir) bekerja dengan repo GitHub. ETag conditional caching (304 tidak kena rate limit). Badge branch + indikator changed files di tab.
 - **GitHub Integration (Phase 2):** **Push local → repo baru** dari header (tombol "⬆️ Push to GitHub" untuk workspace lokal). Modal: nama repo, deskripsi, public/private, branch. **Secret scan wajib** sebelum push — deteksi API keys/PAT/private keys (nama file + isi), respect `.gitignore`, temuan default di-exclude, konfirmasi risiko eksplisit untuk repo publik. Setelah push → workspace otomatis jadi GitHub-linked (bisa commit & push berikutnya).
+- **GitHub Integration (Phase 4, 2026-08-02):** Device Flow is optional (`ELOS_GITHUB_CLIENT_ID`/`GITHUB_CLIENT_ID`), uses flow IDs and server-enforced polling, and never serializes access tokens to the browser. Backend-verified `isLfs` makes LFS pointers read-only without modifying their content. Push-local can add an inferred `.gitignore` only when absent.
+- **Verification (2026-08-02):** clean `/tmp` copy: `npm install --ignore-scripts`, `npm test` (5/5), and `npm run build` ✅. Live OAuth/GitHub API behavior still needs credentialed E2E coverage; there is no CI or broad integration/browser suite.
 - **GitHub Integration (Phase 3):** **Branch dropdown** di header (switch branch, staging per branch). **Pull latest** (update baseCommitSha untuk file non-staged). **Commit History** (list commit paginated, klik → github.com). **Create Pull Request** (dari branch aktif → pilih base). **Conflict resolve UI** di CommitModal: keep mine (overwrite remote) / keep theirs (discard local).
 - **Background Explore:** Auto-scan codebase saat buka workspace baru — stack detection, structure tree, file groups. **Zero LLM token**, non-blocking, abortable.
 - **Multiple chat sessions:** Tab bar di chat → + baru, ✕ tutup, switch antar session (disabled saat agent running).
@@ -99,6 +101,13 @@ D:\Elha\elosagent\
   - ✅ `PRD.md`, `RESEARCH.md`, `MULAI.md`, `DECISIONS.md`, `CHANGELOG.md`, `STRESSTEST.md`, `GITHUB_PLAN.md`
   - ⬜ `ARCHITECTURE.md`
   - ✅ Backend + Frontend lengkap
+
+
+### Current Priorities — 2026-08-02
+1. Harden the local trust model: `/api/health/bootstrap` is unauthenticated and returns the process token, while any loopback origin/port is accepted.
+2. Add CI and broaden the small unit suite to Device Flow timing, abort backoff, API bootstrap, push collection, integration, and browser coverage.
+3. Run credentialed GitHub E2E (all Device Flow states, LFS, generated `.gitignore`, staging/commit/push); never log tokens/device codes.
+4. Add real sandboxing/permissions: agent shell commands currently execute directly on the host. Complete large/binary and actual LFS-object handling only if in scope.
 
 ---
 

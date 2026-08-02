@@ -18,7 +18,7 @@ import { isExistingProject, buildStarterBrief, hasContext } from './onboard';
 import { exploreWorkspace } from './explore';
 import { loadSession, saveSession, getSession } from './session';
 import {
-  loadGitHubState, connectGitHub, disconnectGitHub, getAuth, isConnected,
+  loadGitHubState, connectGitHub, disconnectGitHub, getAuth, isConnected, toPublicGitHubAuth,
   listRepos, getRepoTree, getFolderContents, readRepoFile, getDefaultBranch,
   listBranches, getBranchHead, stageWrite, stageDelete, discardStaged,
   readStaging, deleteStaging, writeStaging, commitChanges, checkConflicts, getRateLimit,
@@ -624,7 +624,7 @@ app.post('/api/github/connect', async (req, res) => {
   if (!token) return res.status(400).json({ error: 'token required' });
   try {
     const auth = await connectGitHub(token);
-    res.json({ ok: true, auth });
+    res.json({ ok: true, auth: toPublicGitHubAuth(auth) });
   } catch (err: any) {
     res.status(401).json({ error: err.message });
   }
@@ -649,9 +649,11 @@ app.post('/api/github/device/start', async (_req, res) => {
   }
 });
 
-app.post('/api/github/device/poll', async (_req, res) => {
+app.post('/api/github/device/poll', async (req, res) => {
   try {
-    const result = await deviceFlowPoll();
+    const { flowId } = req.body || {};
+    if (!flowId) return res.status(400).json({ error: 'flowId required' });
+    const result = await deviceFlowPoll(flowId);
     res.json({ ok: true, ...result });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
@@ -666,10 +668,7 @@ app.get('/api/health/bootstrap', (_req, res) => {
 app.get('/api/github/status', (_req, res) => {
   const auth = getAuth();
   // STRESS_REPORT #7: NEVER serialize the raw GitHubAuth (it contains `token`).
-  const safe = auth
-    ? { username: auth.username, authKind: auth.authKind, scopes: auth.scopes }
-    : null;
-  res.json({ connected: isConnected(), auth: safe, rateLimit: getRateLimit() });
+  res.json({ connected: isConnected(), auth: auth ? toPublicGitHubAuth(auth) : null, rateLimit: getRateLimit() });
 });
 
 app.get('/api/github/rate-limit', (_req, res) => {
@@ -695,7 +694,12 @@ app.get('/api/github/repos/:owner/:repo/tree', async (req, res) => {
     // LFS detection (E16): mark files that are LFS-tracked as read-only
     let lfsPatterns: string[] | null = null;
     try { lfsPatterns = await detectLfsPatterns(owner, repo, branch); } catch { /* non-fatal */ }
-    res.json({ ...result, branch, lfsPatterns, usesLfs: !!lfsPatterns });
+    const markLfs = (nodes: typeof result.tree): typeof result.tree => nodes.map(node => ({
+      ...node,
+      isLfs: node.type === 'file' && !!lfsPatterns?.some(pattern => matchesLfs(node.path, pattern)),
+      children: node.children ? markLfs(node.children) : undefined,
+    }));
+    res.json({ ...result, tree: markLfs(result.tree), branch, usesLfs: !!lfsPatterns });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
@@ -707,7 +711,15 @@ app.get('/api/github/repos/:owner/:repo/contents', async (req, res) => {
     const branch = (req.query.branch as string) || (await getDefaultBranch(owner, repo));
     const path = (req.query.path as string) || '';
     const items = await getFolderContents(owner, repo, branch, path);
-    res.json({ items, branch });
+    let lfsPatterns: string[] | null = null;
+    try { lfsPatterns = await detectLfsPatterns(owner, repo, branch); } catch { /* non-fatal */ }
+    res.json({
+      items: items.map(item => ({
+        ...item,
+        isLfs: item.type === 'file' && !!lfsPatterns?.some(pattern => matchesLfs(item.path, pattern)),
+      })),
+      branch,
+    });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }
@@ -720,7 +732,10 @@ app.get('/api/github/repos/:owner/:repo/file', async (req, res) => {
     const path = req.query.path as string;
     if (!path) return res.status(400).json({ error: 'path query param required' });
     const result = await readRepoFile(owner, repo, branch, path);
-    res.json({ ...result, path, branch });
+    let lfsPatterns: string[] | null = null;
+    try { lfsPatterns = await detectLfsPatterns(owner, repo, branch); } catch { /* non-fatal */ }
+    const isLfs = !!lfsPatterns?.some(pattern => matchesLfs(path, pattern));
+    res.json({ ...result, path, branch, isLfs });
   } catch (err: any) {
     res.status(400).json({ error: err.message });
   }

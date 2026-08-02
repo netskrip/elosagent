@@ -3899,3 +3899,12 @@ h1, h2, h3, h4 { font-size: inherit; font-weight: inherit; }
   .conn-banner { flex-wrap: wrap; }
   .conn-banner-actions { width: 100%; justify-content: flex-end; }
 }
+
+.lfs-readonly-warning {
+  padding: 8px 12px;
+  border-bottom: 1px solid #d9a441;
+  background: #fff6dc;
+  color: #684d13;
+  font-size: 12px;
+}
+.editor-readonly { color: #b17818; font-size: 12px; }

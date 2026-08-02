@@ -28,6 +28,7 @@ interface FileNode {
   path: string;
   type: 'file' | 'directory';
   children?: FileNode[];
+  isLfs?: boolean;
 }
 
 type AppScreen = 'workspace' | 'provider-setup' | 'ide';
@@ -53,6 +54,7 @@ interface WorkspaceState {
   activeTab: WorkspaceTab;
   selectedFile: string | null;
   editorContent: string | null;
+  selectedFileIsLfs?: boolean;
   toolCalls: ToolCallDisplay[];
   diffs: DiffEntry[];
   activeDiffIdx: number;
@@ -186,6 +188,8 @@ export default function App() {
   // Editor state (shared across workspaces for simplicity — only active ws matters)
   const editorContent = activeWs?.editorContent || null;
   const setEditorContent = (c: string | null) => updateActiveWs({ editorContent: c });
+  const selectedFileIsLfs = !!activeWs?.selectedFileIsLfs;
+  const setSelectedFileIsLfs = (value: boolean) => updateActiveWs({ selectedFileIsLfs: value });
   const [editorLoading, setEditorLoading] = useState(false);
 
   const fileSnapshotsRef = useRef<Map<string, string>>(new Map());
@@ -509,17 +513,13 @@ export default function App() {
     setSelectedFile(path);
     setEditorLoading(true);
     setEditorContent(null);
+    setSelectedFileIsLfs(false);
     // Auto-open workspace panel if closed
     setShowWorkspace(true);
     try {
       if (activeWs?.type === 'github' && activeWs.github) {
         const { owner, repo, branch } = activeWs.github;
-        // LFS check (E16): warn if file is LFS-tracked (pointer, not real content)
-        const lfs = activeWs.github.lfsPatterns || [];
-        const isLfs = lfs.some(pat => {
-          const re = pat.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*');
-          try { return new RegExp(`^${re}$`).test(path) || new RegExp(`^${re}/`).test(path); } catch { return false; }
-        });
+        // The backend is the single source of truth for Git attributes matching.
         const res = await fetch(
           `/api/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/file?branch=${encodeURIComponent(branch)}&path=${encodeURIComponent(path)}`
         );
@@ -529,11 +529,8 @@ export default function App() {
         } else {
           const data = await res.json();
           if (data.content !== undefined) {
-            setEditorContent(
-              isLfs
-                ? `// ⚠️ This file is tracked by Git LFS. The content below is a pointer, not the real file. Do NOT edit here.\n\n${data.content}`
-                : data.content
-            );
+            setSelectedFileIsLfs(!!data.isLfs);
+            setEditorContent(data.content);
           }
         }
       } else {
@@ -1110,6 +1107,7 @@ export default function App() {
                         const d = diffs[activeDiffIdx];
                         setSelectedFile(d.path);
                         setEditorContent(d.newContent);
+                        setSelectedFileIsLfs(false);
                         setDiffs(prev => prev.filter((_, i) => i !== activeDiffIdx));
                         setActiveDiffIdx(0);
                       }}
@@ -1120,12 +1118,18 @@ export default function App() {
                     />
                   ) : (
                     <div className="code-editor">
+                      {selectedFileIsLfs && (
+                        <div className="lfs-readonly-warning" role="status">
+                          ⚠️ This file is tracked by Git LFS. The editor shows its pointer and is read-only.
+                        </div>
+                      )}
                       <EditorPanel
                         filePath={selectedFile}
                         content={editorContent}
                         onSave={handleFileSave}
                         onClose={() => { setSelectedFile(null); setEditorContent(null); }}
                         loading={editorLoading}
+                        readOnly={selectedFileIsLfs}
                       />
                     </div>
                   )}

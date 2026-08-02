@@ -11,7 +11,6 @@ interface Props {
 }
 
 interface GitHubAuth {
-  token: string;
   authKind: 'pat-classic' | 'pat-fine-grained' | null;
   username: string;
   avatar: string | null;
@@ -34,6 +33,7 @@ interface Repo {
 type Screen = 'connect' | 'repos';
 
 interface DeviceFlowInfo {
+  flowId: string;
   userCode: string;
   verificationUri: string;
   expiresIn: number;
@@ -62,6 +62,20 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
   const [selectedRepo, setSelectedRepo] = useState<Repo | null>(null);
   const [branch, setBranch] = useState('');
 
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearPollTimer = () => {
+    if (pollTimerRef.current) clearTimeout(pollTimerRef.current);
+    pollTimerRef.current = null;
+  };
+
+  useEffect(() => () => clearPollTimer(), []);
+
+  const closeModal = () => {
+    clearPollTimer();
+    onClose();
+  };
+
   // Fetch auth status on mount
   useEffect(() => {
     fetch('/api/github/status')
@@ -81,6 +95,7 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
 
   // ── Device Flow ──────────────────────────────────
   const startDeviceFlow = async () => {
+    clearPollTimer();
     setLoading(true);
     setError('');
     try {
@@ -88,13 +103,14 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
       const data = await res.json();
       if (!res.ok) { setError(data.error || 'Device Flow failed'); return; }
       setDeviceFlow({
+        flowId: data.flowId,
         userCode: data.userCode,
         verificationUri: data.verificationUri,
         expiresIn: data.expiresIn,
         interval: data.interval,
       });
       setDeviceStatus('waiting');
-      pollDeviceFlow(data.interval || 5);
+      pollDeviceFlow(data.flowId, data.interval || 5);
     } catch (err: any) {
       setError(err.message || 'Device Flow failed');
     } finally {
@@ -102,13 +118,21 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
     }
   };
 
-  const pollDeviceFlow = (intervalSec: number) => {
+  const pollDeviceFlow = (flowId: string, initialInterval: number) => {
+    clearPollTimer();
+    let currentInterval = initialInterval;
     const poll = async () => {
+      pollTimerRef.current = null;
       try {
-        const res = await fetch('/api/github/device/poll', { method: 'POST' });
+        const res = await fetch('/api/github/device/poll', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ flowId }),
+        });
         const data = await res.json();
-        if (!res.ok) { setError(data.error || 'Poll failed'); return; }
+        if (!res.ok) { clearPollTimer(); setError(data.error || 'Poll failed'); return; }
         if (data.status === 'authorized') {
+          clearPollTimer();
           setDeviceStatus('authorized');
           setAuth(data.auth);
           setDeviceFlow(null);
@@ -116,15 +140,17 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
           loadRepos();
           return;
         }
-        if (data.status === 'expired') { setDeviceStatus('expired'); setDeviceFlow(null); return; }
-        if (data.status === 'denied') { setDeviceStatus('denied'); setDeviceFlow(null); return; }
-        // pending → poll again
-        setTimeout(poll, intervalSec * 1000);
+        if (data.status === 'expired') { clearPollTimer(); setDeviceStatus('expired'); setDeviceFlow(null); return; }
+        if (data.status === 'denied') { clearPollTimer(); setDeviceStatus('denied'); setDeviceFlow(null); return; }
+        currentInterval = data.interval ?? currentInterval;
+        const delay = data.retryAfter ?? currentInterval;
+        pollTimerRef.current = setTimeout(poll, delay * 1000);
       } catch (err: any) {
+        clearPollTimer();
         setError(err.message || 'Poll failed');
       }
     };
-    setTimeout(poll, intervalSec * 1000);
+    pollTimerRef.current = setTimeout(poll, currentInterval * 1000);
   };
 
   const connect = async () => {
@@ -234,11 +260,11 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onClick={closeModal}>
       <div className="modal-card github-modal" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <h2>{screen === 'connect' ? 'Connect to GitHub' : 'Select Repository'}</h2>
-          <button className="modal-close" onClick={onClose}>✕</button>
+          <button className="modal-close" onClick={closeModal}>✕</button>
         </div>
 
         {/* ── CONNECT SCREEN ─────────────────────── */}
@@ -304,7 +330,7 @@ export default function GitHubConnect({ onRepoOpened, onClose }: Props) {
             </div>
             {error && <p className="welcome-error">{error}</p>}
             <div className="github-actions">
-              <button className="btn btn-sm btn-ghost" onClick={onClose}>Cancel</button>
+              <button className="btn btn-sm btn-ghost" onClick={closeModal}>Cancel</button>
               <button className="btn btn-sm btn-open" onClick={connect} disabled={loading || !token.trim()}>
                 {loading ? 'Connecting...' : 'Connect'}
               </button>

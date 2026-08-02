@@ -21,13 +21,17 @@ export interface AgentEvents {
   onToolResult: (id: string, content: string, isError: boolean) => void;
   onDone: (text: string) => void;
   onError: (message: string) => void;
+  /** Called when the caller aborts an in-flight turn. */
+  onStopped?: () => void;
+  /** Lightweight progress notification while a delegated agent is running. */
+  onSubagentProgress?: (toolName: string) => void;
   onUsage?: (usage: TokenUsage) => void;
   onSystemNotification?: (type: string, text: string) => void;
 }
 
 type Message = {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string;
+  content: any;
   tool_calls?: Array<{
     id: string; type: 'function'; function: { name: string; arguments: string };
   }>;
@@ -183,23 +187,36 @@ export function resetToolCallCount(): void {
 const RETRYABLE_STATUS = new Set([403, 408, 429, 500, 502, 503, 504]);
 const MAX_RETRIES = 3;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
-async function createStreamWithRetry(client: any, body: any): Promise<any> {
+async function createStreamWithRetry(client: any, body: any, signal?: AbortSignal): Promise<any> {
   let lastErr: any;
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
     try {
-      return await client.chat.completions.create(body);
+      return await client.chat.completions.create(body, signal ? { signal } : undefined);
     } catch (err: any) {
+      if (signal?.aborted || err?.name === 'AbortError') throw err;
       lastErr = err;
       const status = err?.status ?? err?.response?.status;
       const retryable = RETRYABLE_STATUS.has(status);
       if (!retryable || attempt === MAX_RETRIES) break;
       const delay = 500 * Math.pow(2, attempt) + Math.floor(Math.random() * 300); // 0.5s,1.3s,2.3s (+jitter)
       console.warn(`[agent] LLM call failed (status ${status}). Retry ${attempt + 1}/${MAX_RETRIES} in ${delay}ms...`);
-      await sleep(delay);
+      await sleep(delay, signal);
     }
   }
   const status = lastErr?.status ?? lastErr?.response?.status;
@@ -441,6 +458,56 @@ function readContextGlossary(workspacePath: string | null): string | null {
   }
 }
 
+/**
+ * Repair persisted OpenAI chat history in place before it is sent back to a
+ * provider. A tool result is only legal immediately after the assistant turn
+ * that requested its ID. Interrupted writes can otherwise leave orphaned tool
+ * messages (or a partial tool-call batch) that makes every later request fail.
+ */
+export function repairConversation(conversation: any[]): void {
+  const repaired: Message[] = [];
+  for (let i = 0; i < conversation.length; i++) {
+    const raw = conversation[i];
+    if (!raw || !['system', 'user', 'assistant', 'tool'].includes(raw.role)) continue;
+    if (raw.role === 'tool') continue; // orphan unless consumed below
+
+    if (raw.role !== 'assistant' || !Array.isArray(raw.tool_calls) || raw.tool_calls.length === 0) {
+      // Content can legitimately be a multimodal user array or null on an
+      // assistant tool-call turn. Conversation repair must not rewrite it.
+      repaired.push({ ...raw });
+      continue;
+    }
+
+    const calls = raw.tool_calls.filter((call: any) =>
+      call && typeof call.id === 'string' && call.id &&
+      call.type === 'function' && typeof call.function?.name === 'string' && call.function.name &&
+      typeof call.function?.arguments === 'string',
+    );
+    if (calls.length !== raw.tool_calls.length) continue;
+
+    const results: any[] = [];
+    let j = i + 1;
+    while (j < conversation.length && conversation[j]?.role === 'tool') {
+      const result = conversation[j];
+      if (typeof result.tool_call_id !== 'string' || typeof result.content !== 'string') break;
+      results.push(result);
+      j++;
+    }
+    const expected = new Set(calls.map((call: any) => call.id));
+    const received = new Set(results.map(result => result.tool_call_id));
+    // Keep only a complete one-to-one batch. Partial batches cannot be repaired
+    // without inventing tool outputs, so dropping them is safer than replaying.
+    if (results.length !== calls.length || received.size !== calls.length || [...expected].some(id => !received.has(id))) {
+      i = j - 1;
+      continue;
+    }
+    repaired.push({ ...raw, tool_calls: calls });
+    repaired.push(...results.map(result => ({ ...result, content: result.content })));
+    i = j - 1;
+  }
+  conversation.splice(0, conversation.length, ...repaired);
+}
+
 // ── Agent Loop ──────────────────────────────────────
 export async function runAgent(
   userMessage: string,
@@ -448,6 +515,7 @@ export async function runAgent(
   workspacePath: string | null,
   events: AgentEvents,
   model: string = 'gpt-4o',
+  signal?: AbortSignal,
 ): Promise<void> {
   const client = getClient();
   const isFirstMessage = conversation.length === 0;
@@ -487,6 +555,7 @@ export async function runAgent(
 
   try {
     while (loopCount < MAX_LOOPS) {
+      if (signal?.aborted) { events.onStopped?.(); return; }
       loopCount++;
 
       // ── Compaction (P7): keep the session alive across the context window ──
@@ -516,7 +585,7 @@ export async function runAgent(
         stream: true as const,
         stream_options: { include_usage: true }, // ask provider to send usage in the final chunk
         max_tokens: 8192,
-      });
+      }, signal);
 
       let fullText = '';
       let reasoningText = '';
@@ -524,6 +593,7 @@ export async function runAgent(
       // (fullTextFallback captured after streaming, for the loop-limit handoff)
 
       for await (const chunk of stream) {
+        if (signal?.aborted) { events.onStopped?.(); return; }
         // Usage arrives in a final chunk (often with empty choices).
         const usage: any = (chunk as any).usage;
         if (usage) {
@@ -586,6 +656,7 @@ export async function runAgent(
       // Execute tools
       const toolResults: ToolResult[] = [];
       for (const tc of toolCalls) {
+        if (signal?.aborted) { events.onStopped?.(); return; }
         let parsedInput: Record<string, unknown> = {};
         try { parsedInput = JSON.parse(tc.args); } catch { parsedInput = {}; }
 
@@ -603,6 +674,7 @@ export async function runAgent(
           }
         } else if (tc.name === 'spawn_subagent') {
           // Handle subagent specially — runs in isolated context, returns summary
+          events.onSubagentProgress?.('spawn_subagent');
           const summary = await runSubagent(
             parsedInput.task as string,
             workspacePath,
@@ -659,6 +731,10 @@ export async function runAgent(
     events.onSystemNotification?.('harness', `Reached the ${MAX_LOOPS}-step limit for one turn. I saved a handoff to memory. Say "continue" and I'll pick up where I left off.`);
     events.onDone(fullTextFallback || '');
   } catch (err: any) {
+    if (signal?.aborted || err?.name === 'AbortError') {
+      events.onStopped?.();
+      return;
+    }
     events.onError(err.message || String(err));
   }
 }
