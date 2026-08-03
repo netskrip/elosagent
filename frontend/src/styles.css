@@ -260,12 +260,14 @@ body {
   border: 1px solid rgba(255, 193, 59, 0.25);
 }
 .workspace-tab-close {
-  background: none; border: none; color: rgba(245,240,225,0.3); cursor: pointer;
-  font-size: 12px; padding: 1px 3px; border-radius: 4px; line-height: 1;
-  opacity: 0; transition: opacity 0.15s, background 0.15s, color 0.15s;
+  background: none; border: none; color: rgba(245,240,225,0.35); cursor: pointer;
+  font-size: 11px; padding: 2px 4px; border-radius: 4px; line-height: 1;
+  opacity: 0.6; transition: opacity 0.15s, background 0.15s, color 0.15s;
+  margin-left: 2px;
 }
 .workspace-tab:hover .workspace-tab-close { opacity: 1; }
-.workspace-tab-close:hover { color: var(--danger); background: rgba(255,255,255,0.12); }
+.workspace-tab.active .workspace-tab-close { opacity: 1; color: rgba(255,255,255,0.7); }
+.workspace-tab-close:hover { color: var(--danger); background: rgba(255,255,255,0.14); }
 .workspace-tab-add {
   background: none; border: none; color: rgba(245,240,225,0.5); cursor: pointer;
   font-size: 15px; padding: 4px 9px; border-radius: 8px; line-height: 1;

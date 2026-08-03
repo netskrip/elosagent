@@ -840,12 +840,10 @@ export default function App() {
               {w.stagingCount ? (
                 <span className="workspace-tab-changed" title={t('header.changedFiles', { n: w.stagingCount })}>● {w.stagingCount}</span>
               ) : null}
-              {workspaces.length > 1 && (
-                <button type="button" className="workspace-tab-close" aria-label={t('header.closeWorkspaceTab')} onClick={(e) => {
-                  e.stopPropagation();
-                  closeWorkspace(w.id);
-                }}>✕</button>
-              )}
+              <button type="button" className="workspace-tab-close" aria-label={t('header.closeWorkspaceTab')} onClick={(e) => {
+                e.stopPropagation();
+                closeWorkspace(w.id);
+              }}>✕</button>
             </div>
           ))}
           <button type="button" className="workspace-tab-add" onClick={() => setScreen('workspace')} title={t('header.openWorkspace')} aria-label={t('header.openWorkspace')}>+</button>
