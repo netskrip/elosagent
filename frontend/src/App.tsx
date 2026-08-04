@@ -849,18 +849,6 @@ export default function App() {
           <button type="button" className="workspace-tab-add" onClick={() => setScreen('workspace')} title={t('header.openWorkspace')} aria-label={t('header.openWorkspace')}>+</button>
         </div>
         <div className="header-right">
-          {/* Close Project — always available for the active workspace */}
-          {activeWs && (
-            <button
-              type="button"
-              className="btn btn-icon btn-icon-danger"
-              onClick={() => closeWorkspace(activeWs.id)}
-              title={t('header.closeProject')}
-              aria-label={t('header.closeProject')}
-            >
-              <span aria-hidden="true">✕</span>
-            </button>
-          )}
           {/* GitHub actions — show for github-type workspace */}
           {activeWs?.type === 'github' && activeWs.github && (
             <>
