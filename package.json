@@ -13,7 +13,7 @@
     "dev:frontend": "npm run dev -w frontend",
     "build": "npm run build -w backend && npm run build -w frontend",
     "postinstall": "npx playwright install chromium",
-    "test": "npm run test -w backend"
+    "test": "npm run test -w backend && npm run test -w frontend"
   },
   "devDependencies": {
     "concurrently": "^9.1.0",
