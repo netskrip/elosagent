@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import { useT, t as tr } from '../i18n';
 import { findLiveAssistant, shouldApplyHistory } from '../lib/chatState';
+import {
+  splitMessageSegments, systemNotificationIcon,
+  type SystemNotificationType, type MessageSegment,
+} from '../lib/notifications';
+import { formatTime, newSessionId, newSessionName } from '../lib/format';
 
 // ── Types ──────────────────────────────────────────
 export interface ToolCallDisplay {
@@ -35,95 +40,6 @@ interface ChatSession {
   allToolCalls: ToolCallDisplay[]; // accumulated across all messages in this session
 }
 
-const SYSTEM_NOTIFICATION_TYPES = ['harness', 'context', 'memory', 'system', 'tool', 'browser', 'checkpoint', 'error'] as const;
-type SystemNotificationType = typeof SYSTEM_NOTIFICATION_TYPES[number];
-
-const NOTIFICATION_MAX_TOTAL_LENGTH = 500;
-const NOTIFICATION_MAX_TAIL_LENGTH = 400;
-
-interface NotificationInfo {
-  type: SystemNotificationType;
-  isPure: boolean;
-}
-
-function detectSystemNotification(text: string | null): NotificationInfo | null {
-  if (!text) return null;
-  const match = text.match(/^\s*\[(Harness|Context|Memory|System|Tool|Browser|Checkpoint|Error)\]/i);
-  if (!match) return null;
-  const type = match[1].toLowerCase() as SystemNotificationType;
-  if (!SYSTEM_NOTIFICATION_TYPES.includes(type)) return null;
-  const tail = text.slice(match[0].length).trim();
-  const isPure = text.length < NOTIFICATION_MAX_TOTAL_LENGTH && tail.length < NOTIFICATION_MAX_TAIL_LENGTH;
-  return { type, isPure };
-}
-
-interface NotifSegment { kind: 'notif'; notifType: SystemNotificationType; text: string }
-interface ChatSegment { kind: 'chat'; text: string }
-type MessageSegment = NotifSegment | ChatSegment;
-
-function splitMessageSegments(text: string): MessageSegment[] {
-  const lines = text.split('\n');
-  const segments: MessageSegment[] = [];
-  let chatBuffer: string[] = [];
-  const flushChat = () => {
-    if (chatBuffer.length > 0) {
-      const joined = chatBuffer.join('\n').trim();
-      if (joined) segments.push({ kind: 'chat', text: joined });
-      chatBuffer = [];
-    }
-  };
-  for (const line of lines) {
-    // Match a notification prefix: "[Harness] ..." possibly followed by chat
-    // text on the SAME line (the model sometimes writes "…saved.Baik, saya
-    // akan…"). Split the line: notification = prefix + until sentence-ish end;
-    // the remainder becomes chat so it doesn't get swallowed by the badge.
-    const match = line.match(/^\s*\[(Harness|Context|Memory|System|Tool|Browser|Checkpoint|Error)\]\s*/i);
-    if (match) {
-      flushChat();
-      const type = match[1].toLowerCase() as SystemNotificationType;
-      const rest = line.slice(match[0].length).trim();
-      // Notification text ends at the first sentence boundary followed by
-      // non-whitespace chat (e.g. "…saved.Baik" → notif "…saved.", chat "Baik").
-      const notifEnd = rest.search(/[.!?]\s*\S/);
-      if (notifEnd > 0) {
-        const notifText = rest.slice(0, notifEnd + 1).trim();
-        const chatRest = rest.slice(notifEnd + 1).trim();
-        segments.push({ kind: 'notif', notifType: type, text: notifText || line.trim() });
-        if (chatRest) chatBuffer.push(chatRest);
-      } else {
-        segments.push({ kind: 'notif', notifType: type, text: rest || line.trim() });
-      }
-    } else {
-      chatBuffer.push(line);
-    }
-  }
-  flushChat();
-  return segments;
-}
-
-function systemNotificationIcon(type: SystemNotificationType): string {
-  switch (type) {
-    case 'harness': return '🛠️';
-    case 'context': return '📎';
-    case 'memory': return '🧠';
-    case 'system': return '⚙️';
-    case 'tool': return '🔧';
-    case 'browser': return '🌐';
-    case 'checkpoint': return '📍';
-    case 'error': return '❌';
-    default: return 'ℹ️';
-  }
-}
-
-function formatTime(ts?: number | string): string {
-  if (!ts) return '';
-  try {
-    const d = typeof ts === 'string' ? new Date(ts) : new Date(ts);
-    if (isNaN(d.getTime())) return '';
-    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
-  } catch { return ''; }
-}
-
 export interface FileChange {
   path: string;
   action: 'write' | 'edit';
@@ -145,16 +61,11 @@ interface Props {
   onOpenPreview?: () => void;
 }
 
-let sessionCounter = 0;
-function newSessionId(): string { return `session-${++sessionCounter}`; }
-function newSessionName(sessions: ChatSession[]): string {
-  return `Chat ${sessions.length + 1}`;
-}
-
 const MAX_TEXTAREA_LINES = 5;
 
-// findLiveAssistant / shouldApplyHistory live in ../lib/chatState so they can be
-// unit-tested (they decide when the transcript is rewritten).
+// findLiveAssistant / shouldApplyHistory live in ../lib/chatState, notification
+// helpers in ../lib/notifications, and format/session helpers in ../lib/format —
+// all pure, unit-tested, kept out of the component so they don't need a renderer.
 
 export default function ChatPanel({ socket, workspaceOpen, connected = true, providerVersion = 0, onToolCallsChange, onToolsRunning, onFileChanged, onFileAboutToChange, onOpenFile, onOpenPreview }: Props) {
   const t = useT();
@@ -546,7 +457,7 @@ export default function ChatPanel({ socket, workspaceOpen, connected = true, pro
   // ── Session management ─────────────────────────────
   const addSession = () => {
     const id = newSessionId();
-    setSessions(prev => [...prev, { id, name: newSessionName(prev), messages: [], allToolCalls: [] }]);
+    setSessions(prev => [...prev, { id, name: newSessionName(prev.length), messages: [], allToolCalls: [] }]);
     setActiveSessionId(id);
   };
 
