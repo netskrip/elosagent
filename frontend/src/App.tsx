@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io as socketIO, Socket } from 'socket.io-client';
-import { getToken, getBootstrapStatus } from './api';
+import { getToken } from './api';
 import FileTree from './components/FileTree';
 import ChatPanel from './components/ChatPanel';
 import type { ToolCallDisplay, FileChange } from './components/ChatPanel';
@@ -20,88 +20,12 @@ import HistoryModal from './components/HistoryModal';
 import CreatePRModal from './components/CreatePRModal';
 import LanguageSwitcher from './components/LanguageSwitcher';
 import CheckpointPanel from './components/CheckpointPanel';
+import BootstrapNotice from './components/BootstrapNotice';
 import { useT, t as tr } from './i18n';
-
-type WorkspaceTab = 'preview' | 'code' | 'tools' | 'explore' | 'memory' | 'learning';
-
-interface FileNode {
-  name: string;
-  path: string;
-  type: 'file' | 'directory';
-  children?: FileNode[];
-  isLfs?: boolean;
-}
-
-type AppScreen = 'workspace' | 'provider-setup' | 'ide';
-
-interface DiffEntry { path: string; action: 'write' | 'edit'; oldContent: string; newContent: string; ts: number; }
-
-interface GithubMeta {
-  owner: string;
-  repo: string;
-  branch: string;
-  defaultBranch: string;
-  usesLfs?: boolean;
-  lfsPatterns?: string[];
-}
-
-interface WorkspaceState {
-  id: string;
-  path: string;
-  name: string;
-  type: 'local' | 'github';
-  github?: GithubMeta;
-  fileTree: FileNode[];
-  activeTab: WorkspaceTab;
-  selectedFile: string | null;
-  editorContent: string | null;
-  selectedFileIsLfs?: boolean;
-  toolCalls: ToolCallDisplay[];
-  diffs: DiffEntry[];
-  activeDiffIdx: number;
-  stagingCount?: number;   // number of changed files in staging
-}
-
-let wsCounter = 0;
-function newWsId() { return `ws-${++wsCounter}`; }
-
-// Backend workspace identifier: local = path, github = "owner/repo @ branch"
-function backendWsPath(w: WorkspaceState): string {
-  if (w.type === 'github' && w.github) {
-    return `${w.github.owner}/${w.github.repo} @ ${w.github.branch}`;
-  }
-  return w.path;
-}
-
-/**
- * Bootstrap failed → the app renders but every /api call would 401, which used
- * to look like a random broken state. Say what happened and how to fix it.
- * Overlaid (fixed) so it works on every screen without disturbing layouts that
- * assume a full-height viewport. Never shows tokens or header values.
- */
-function BootstrapNotice() {
-  const t = useT();
-  const [dismissed, setDismissed] = useState(false);
-  const status = getBootstrapStatus();
-  if (dismissed || status === 'ok' || status === 'pending') return null;
-  const forbidden = status === 'forbidden';
-  return (
-    <div className="conn-banner conn-banner-fixed" role="alert">
-      <span className="conn-banner-icon" aria-hidden="true">⚠</span>
-      <div className="conn-banner-body">
-        <strong>{forbidden ? t('bootstrap.forbiddenTitle') : t('bootstrap.unreachableTitle')}</strong>
-        <p>{forbidden ? t('bootstrap.forbiddenBody') : t('bootstrap.unreachableBody')}</p>
-        {forbidden && (
-          <p className="conn-banner-detail">{t('bootstrap.customOrigin')}: <code>ELOS_FRONTEND_ORIGIN</code></p>
-        )}
-      </div>
-      <div className="conn-banner-actions">
-        <button type="button" className="btn btn-sm" onClick={() => setDismissed(true)}>{t('common.close')}</button>
-        <button type="button" className="btn btn-sm btn-primary" onClick={() => window.location.reload()}>{t('conn.reload')}</button>
-      </div>
-    </div>
-  );
-}
+import {
+  newWsId, backendWsPath, workspaceDisplayName,
+  type WorkspaceTab, type FileNode, type AppScreen, type DiffEntry, type WorkspaceState,
+} from './lib/workspace';
 
 export default function App() {
   const t = useT();
@@ -377,7 +301,7 @@ export default function App() {
         }
         return {
           id: newWsId(), path: p, type: 'local' as const,
-          name: p.split('\\').pop() || p.split('/').pop() || 'project',
+          name: workspaceDisplayName(p),
           fileTree: [], activeTab: 'preview' as WorkspaceTab, selectedFile: null,
           editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0, stagingCount: 0,
         };
@@ -643,7 +567,7 @@ export default function App() {
       if (existing) { wsId = existing.id; return prev; }
       wsId = newWsId();
       isNew = true;
-      const name = path.split('\\').pop() || path.split('/').pop() || 'project';
+      const name = workspaceDisplayName(path);
       return [...prev, { id: wsId, path, name, type: 'local', fileTree: [], activeTab: 'explore' as WorkspaceTab, selectedFile: null, editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0, stagingCount: 0 }];
     });
     // Set active synchronously (wsId computed in the functional update above)
@@ -651,7 +575,7 @@ export default function App() {
     if (isNew) {
       fetchFileTree(path, wsId);
       const wsForEmit: WorkspaceState = {
-        id: wsId, path, name: path.split('\\').pop() || path.split('/').pop() || 'project',
+        id: wsId, path, name: workspaceDisplayName(path),
         type: 'local', fileTree: [], activeTab: 'explore' as WorkspaceTab, selectedFile: null,
         editorContent: null, toolCalls: [], diffs: [], activeDiffIdx: 0, stagingCount: 0,
       };
