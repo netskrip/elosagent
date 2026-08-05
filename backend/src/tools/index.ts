@@ -14,6 +14,11 @@ export {
 export { hasUnixShell } from './host';
 export { globalMemoryVaultPath } from './memory';
 
+// Function-index memory: after the agent reads/edits a code file, remember
+// where its functions live so the next session/task doesn't re-grep for them.
+import { updateIndexFromFile } from '../funcindex';
+import { relative, resolve } from 'path';
+
 // GitHub workspaces (remote) route the file tools to the GitHub API + staging
 // buffer instead of the local filesystem; memory goes to a global vault.
 import {
@@ -103,47 +108,61 @@ export async function executeTool(
       }
     }
 
+    let result: ToolResult;
     switch (name) {
-      case 'read_file':    return execReadFile(workspacePath, id, input);
-      case 'write_file':   return execWriteFile(workspacePath, id, input);
-      case 'edit_file':    return execEditFile(workspacePath, id, input);
-      case 'glob':         return execGlob(workspacePath, id, input);
-      case 'grep':         return execGrep(workspacePath, id, input);
-      case 'run_command':  return execRunCommand(workspacePath, id, input);
-      case 'checkpoint':       return execCheckpoint(workspacePath, id, input);
-      case 'rollback':         return execRollback(workspacePath, id, input);
-      case 'list_checkpoints': return execListCheckpoints(workspacePath, id);
-      case 'start_server': return execStartServer(workspacePath, id, input);
-      case 'check_server': return execCheckServer(id, input);
-      case 'stop_server':  return execStopServer(id, input);
-      case 'list_dir':     return execListDir(workspacePath, id, input);
-      case 'save_memory':  return execSaveMemory(workspacePath, id, input);
-      case 'search_memory': return execSearchMemory(workspacePath, id, input);
-      case 'read_memory':  return execReadMemory(workspacePath, id, input);
-      case 'load_skill':   return execLoadSkill(workspacePath, id, input);
-      case 'repo_map':     return execRepoMap(workspacePath, id);
-      case 'blast_radius': return execBlastRadius(workspacePath, id, input);
-      case 'enable_tools':      return { tool_use_id: id, content: `Tool group "${input.group}" enabled.` }; // handled in agent loop
-      case 'update_context':    return execUpdateContext(workspacePath, id, input);
-      case 'record_correction': return execRecordCorrection(workspacePath, id, input);
-      case 'analyze_learning':  return execAnalyzeLearning(workspacePath, id);
-      case 'propose_instinct':  return execProposeInstinct(workspacePath, id, input);
-      case 'retire_instinct':      return execRetireInstinct(workspacePath, id, input);
-      case 'consolidate_instincts': return execConsolidateInstincts(workspacePath, id);
+      case 'read_file':    result = await execReadFile(workspacePath, id, input); break;
+      case 'write_file':   result = await execWriteFile(workspacePath, id, input); break;
+      case 'edit_file':    result = await execEditFile(workspacePath, id, input); break;
+      case 'glob':         result = await execGlob(workspacePath, id, input); break;
+      case 'grep':         result = await execGrep(workspacePath, id, input); break;
+      case 'run_command':  result = await execRunCommand(workspacePath, id, input); break;
+      case 'checkpoint':       result = await execCheckpoint(workspacePath, id, input); break;
+      case 'rollback':         result = await execRollback(workspacePath, id, input); break;
+      case 'list_checkpoints': result = await execListCheckpoints(workspacePath, id); break;
+      case 'start_server': result = await execStartServer(workspacePath, id, input); break;
+      case 'check_server': result = await execCheckServer(id, input); break;
+      case 'stop_server':  result = await execStopServer(id, input); break;
+      case 'list_dir':     result = await execListDir(workspacePath, id, input); break;
+      case 'save_memory':  result = await execSaveMemory(workspacePath, id, input); break;
+      case 'search_memory': result = await execSearchMemory(workspacePath, id, input); break;
+      case 'read_memory':  result = await execReadMemory(workspacePath, id, input); break;
+      case 'load_skill':   result = await execLoadSkill(workspacePath, id, input); break;
+      case 'repo_map':     result = await execRepoMap(workspacePath, id); break;
+      case 'blast_radius': result = await execBlastRadius(workspacePath, id, input); break;
+      case 'enable_tools':      result = { tool_use_id: id, content: `Tool group "${input.group}" enabled.` }; break; // handled in agent loop
+      case 'update_context':    result = await execUpdateContext(workspacePath, id, input); break;
+      case 'record_correction': result = await execRecordCorrection(workspacePath, id, input); break;
+      case 'analyze_learning':  result = await execAnalyzeLearning(workspacePath, id); break;
+      case 'propose_instinct':  result = await execProposeInstinct(workspacePath, id, input); break;
+      case 'retire_instinct':      result = await execRetireInstinct(workspacePath, id, input); break;
+      case 'consolidate_instincts': result = await execConsolidateInstincts(workspacePath, id); break;
       // ── Browser tools ──────────────────────────────
-      case 'browser_open':     return execBrowserOpen(id, input);
-      case 'browser_find':     return execBrowserFind(id, input);
-      case 'browser_click':    return execBrowserClick(id, input);
-      case 'browser_type':     return execBrowserType(id, input);
-      case 'browser_console':  return execBrowserConsole(id, input);
-      case 'browser_network':  return execBrowserNetwork(id, input);
-      case 'browser_cookies':  return execBrowserCookies(id);
-      case 'browser_get_text': return execBrowserGetText(id);
-      case 'browser_eval':     return execBrowserEval(id, input);
-      case 'browser_close':    return execBrowserClose(id);
+      case 'browser_open':     result = await execBrowserOpen(id, input); break;
+      case 'browser_find':     result = await execBrowserFind(id, input); break;
+      case 'browser_click':    result = await execBrowserClick(id, input); break;
+      case 'browser_type':     result = await execBrowserType(id, input); break;
+      case 'browser_console':  result = await execBrowserConsole(id, input); break;
+      case 'browser_network':  result = await execBrowserNetwork(id, input); break;
+      case 'browser_cookies':  result = await execBrowserCookies(id); break;
+      case 'browser_get_text': result = await execBrowserGetText(id); break;
+      case 'browser_eval':     result = await execBrowserEval(id, input); break;
+      case 'browser_close':    result = await execBrowserClose(id); break;
       default:
         return { tool_use_id: id, content: `Unknown tool: ${name}`, is_error: true };
     }
+
+    // Function-index memory: remember where functions live whenever the agent
+    // reads or edits a code file — so it doesn't grep twice for the same symbol.
+    // Only for local workspaces (GitHub handled above with its own adapters).
+    if (!gh && (name === 'read_file' || name === 'write_file' || name === 'edit_file')) {
+      try {
+        const rel = String(input.path || '');
+        const abs = resolve(workspacePath, rel);
+        updateIndexFromFile(workspacePath, abs, relative(workspacePath, abs));
+      } catch { /* non-fatal — index is best-effort */ }
+    }
+
+    return result;
   } catch (err: any) {
     return { tool_use_id: id, content: `Error: ${err.message || String(err)}`, is_error: true };
   }

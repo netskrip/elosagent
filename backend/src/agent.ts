@@ -3,6 +3,7 @@ import { executeTool, ToolResult, getActiveToolDefinitions, toolGroupsHint, grou
 import { runSubagent } from './subagent';
 import { buildSkillRegistry } from './skills';
 import { readActiveInstincts, readBestSkill } from './learning';
+import { readIndexForTail } from './funcindex';
 import { createCheckpoint } from './checkpoint';
 import { existsSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
@@ -446,6 +447,17 @@ function buildRuntimeTail(workspacePath: string | null, isSessionStart: boolean,
       lines.push('[Learned Instincts — follow these rules; approved by the user from past corrections]');
       lines.push(instincts);
     }
+  }
+
+  // Function index (ingatan lokasi fungsi): the agent has already discovered
+  // where functions/classes live in this project. Injecting them here means a
+  // later task (e.g. "change the button") can go straight to the file:line
+  // instead of grepping for the same symbol again.
+  const funcIndex = readIndexForTail(workspacePath, 120);
+  if (funcIndex) {
+    lines.push('');
+    lines.push('[Function Index — lokasi fungsi yang sudah pernah ditemukan (file:line — nama). Kalau tugas menyebut fungsi/simbol, periksa dulu di sini; jangan grep ulang kalau sudah ada.]');
+    lines.push(funcIndex);
   }
 
   return lines.join('\n');

@@ -4,6 +4,25 @@
 
 ---
 
+## Function Index — Agent Hafal Lokasi Fungsi — 2026-08-05
+
+### Added
+- **`backend/src/funcindex.ts`** — ingatan lokasi fungsi per-workspace (`.webide/function-index.md`):
+  - `parseFunctions(content)` — ekstrak nama fungsi/class/interface/type/enum + nomor baris (regex ringan, tanpa parser berat).
+  - `mergeIntoIndex` / `renderIndex` / `parseIndexFile` — merge, format `file:line — nama`, baca balik.
+  - `updateIndexFromFile(ws, absPath, relPath)` — re-scan satu file kode dan gabung ke index.
+  - `readIndexForTail` — slice ringkas untuk runtime context.
+- **Auto-capture saat agent baca/edit file** (`backend/src/tools/index.ts`): setelah `read_file` / `write_file` / `edit_file` pada workspace lokal, file di-scan dan fungsi-fungsinya disimpan ke index. Tidak ada biaya ekstra untuk file non-kode.
+- **Inject ke runtime tail** (`backend/src/agent.ts`): `[Function Index]` ditambahkan ke konteks agent — begitu suatu fungsi pernah ditemukan, tugas berikutnya langsung tahu `file:line` tanpa grep ulang.
+- **`backend/test/funcindex.test.ts`** (11 tes) — parsing, merge, render, round-trip disk, tail.
+
+### Verified
+- `npm test`: backend 133/133 (124 lama + 9 funcindex + 2 tail) + frontend 25/25 lulus.
+- `npm run build`: backend TypeScript + frontend hijau.
+- E2E: `updateIndexFromFile` menangkap `toggleButton`, `onToggle`, `config`, `UserService` dengan baris benar → index file terbentuk → `readIndexForTail` mengembalikan `src/app.js:1 — toggleButton` dst.
+
+---
+
 ## Tools Panel: Satu Aliran Terminal — 2026-08-05
 
 ### Changed
