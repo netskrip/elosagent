@@ -145,6 +145,7 @@ elosagent/
 - **Diff view:** agent edit file → auto-switch ke Code tab, diff hijau `+` / merah `-`. **Reject benar-benar mengembalikan file** (agent sudah menulis ke disk sebelum diff tampil).
 - **Checkpoint UI (M18):** tombol ⟲ di header → daftar checkpoint (label, waktu, hash) + Restore dengan konfirmasi dua langkah. Snapshot otomatis sebelum tiap giliran agent; riwayat **append-only** jadi rollback pun bisa dibatalkan.
 - **Push local aman:** pengumpulan file menolak symlink yang keluar dari folder workspace (link ke `/etc` dulu ikut ter-upload), tidak pernah recurse ke symlink direktori (loop `sub/loop -> ..` dulu bikin stack habis), dan memangkas direktori yang di-ignore sebelum ditelusuri.
+- **Hapus Data ElosAgent per project:** di Settings (⚙) → Danger zone, tombol menghapus folder `.webide/` (chat, memory, checkpoint, learning, `CONTEXT.md`) untuk project yang sedang aktif — file project tidak tersentuh, lalu app reload dan membuat folder bersih. Berguna untuk reset kalau data basi/error.
 - **Shell adaptif:** deteksi Git Bash di Windows → perintah Unix jalan langsung. Fallback mapping PowerShell + error hint.
 
 ---

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useT } from '../i18n';
 
 // ── Types ──────────────────────────────────────────
 interface Provider {
@@ -13,12 +14,46 @@ interface Provider {
 interface Props {
   onClose: () => void;
   onChange: () => void; // called after any change
+  workspacePath: string | null; // active local workspace (for "delete ElosAgent data")
 }
 
-export default function ProviderSettings({ onClose, onChange }: Props) {
+export default function ProviderSettings({ onClose, onChange, workspacePath }: Props) {
+  const t = useT();
   const [providers, setProviders] = useState<Provider[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+
+  // ── Danger zone: delete ElosAgent data (.webide) ─────
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteMsg, setDeleteMsg] = useState('');
+  const [deleted, setDeleted] = useState(false);
+
+  const handleDeleteWebide = async () => {
+    if (!workspacePath) return;
+    setDeleting(true);
+    setDeleteMsg('');
+    try {
+      const res = await fetch('/api/workspace/webide', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: workspacePath }),
+      });
+      const data = await res.json();
+      if (!res.ok) { setDeleteMsg(data.error || 'Failed to delete'); return; }
+      setDeleted(true);
+      setConfirmDelete(false);
+      onChange();
+      // Full reload — the socket reconnects, workspace reopens fresh (a clean
+      // starter brief is written again), and no deleted chat can be resurrected
+      // from memory. This is the simplest guarantee that the reset is complete.
+      setTimeout(() => window.location.reload(), 800);
+    } catch (err: any) {
+      setDeleteMsg(err?.message || 'Failed to delete');
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   // ── Form state (for add/edit) ───────────────────────
   const [showForm, setShowForm] = useState(false);
@@ -138,6 +173,51 @@ export default function ProviderSettings({ onClose, onChange }: Props) {
               </div>
             </div>
           ))}
+
+          {/* ── Danger zone: delete ElosAgent data for this project ── */}
+          <div className="danger-zone">
+            <h3 className="danger-zone-title">{t('danger.title')}</h3>
+            <p className="danger-zone-desc">
+              {workspacePath ? t('danger.desc', { path: workspacePath }) : t('danger.noWorkspace')}
+            </p>
+            {!deleted ? (
+              !confirmDelete ? (
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  disabled={!workspacePath}
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  {t('danger.button')}
+                </button>
+              ) : (
+                <div className="danger-confirm">
+                  <p className="danger-confirm-text">{t('danger.confirm')}</p>
+                  <div className="form-buttons">
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      disabled={deleting || !workspacePath}
+                      onClick={handleDeleteWebide}
+                    >
+                      {deleting ? t('danger.deleting') : t('danger.confirmYes')}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={deleting}
+                      onClick={() => setConfirmDelete(false)}
+                    >
+                      {t('danger.cancel')}
+                    </button>
+                  </div>
+                </div>
+              )
+            ) : (
+              <p className="danger-done">{t('danger.done')}</p>
+            )}
+            {deleteMsg && <p className="form-error">{deleteMsg}</p>}
+          </div>
         </div>
 
         {/* Add / Edit form */}

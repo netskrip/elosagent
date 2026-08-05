@@ -432,6 +432,44 @@
   border-top: 1px solid var(--border);
 }
 
+/* ── Danger zone (delete ElosAgent data for a project) ── */
+.danger-zone {
+  margin-top: 1.5rem;
+  padding: 1rem;
+  border: 1px solid var(--danger);
+  border-radius: 10px;
+  background: rgba(220, 38, 38, 0.05);
+}
+.danger-zone-title {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--danger);
+  margin-bottom: 0.4rem;
+}
+.danger-zone-desc {
+  font-size: 0.8rem;
+  color: var(--fg2);
+  margin-bottom: 0.8rem;
+  line-height: 1.45;
+  word-break: break-all;
+}
+.danger-confirm {
+  margin-top: 0.6rem;
+  padding-top: 0.6rem;
+  border-top: 1px dashed var(--danger);
+}
+.danger-confirm-text {
+  font-size: 0.82rem;
+  color: var(--fg);
+  margin-bottom: 0.5rem;
+}
+.danger-done {
+  font-size: 0.85rem;
+  color: #1a7f37;
+  font-weight: 600;
+}
+
+
 /* ── Memory Panel ───────────────────────────────── */
 .memory-panel {
   height: 100%;

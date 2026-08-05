@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io as socketIO, Socket } from 'socket.io-client';
-import { getToken } from './api';
+import { getToken, getBootstrapStatus, onBootstrapReady } from './api';
 import FileTree from './components/FileTree';
 import ChatPanel from './components/ChatPanel';
 import type { ToolCallDisplay, FileChange } from './components/ChatPanel';
@@ -362,26 +362,45 @@ export default function App() {
   useEffect(() => {
     // STRESS_REPORT #1: socket.io handshake must carry the session token
     // (origin check + token check on the backend).
-    const s = socketIO({ auth: { token: getToken() } });
-    s.on('connect', () => {
-      setConnected(true);
-      setConnError(null);
-      // After a reconnect the backend has fresh socket state (new socket.id,
-      // empty socketWorkspaces map). Re-assert the active workspace so chat
-      // doesn't fail with "Open a workspace first".
-      const ws = workspacesRef.current.find(w => w.id === activeWsIdRef.current);
-      if (ws) s.emit('chat:set-workspace', backendWsPath(ws));
-    });
-    s.on('disconnect', () => setConnected(false));
-    // A bare "Disconnected" badge tells the user nothing. The backend rejects
-    // handshakes with a specific message ("Origin not allowed" / "Invalid
-    // session token"); surface it so the cause is obvious and fixable.
-    s.on('connect_error', (err: Error) => {
-      setConnected(false);
-      setConnError(err?.message || 'unknown');
-    });
-    setSocket(s);
-    return () => { s.disconnect(); };
+    // Wait for bootstrap before connecting: the token must exist on the very
+    // first connect or the handshake is rejected (io.use on the server) and the
+    // UI shows a permanent "Disconnected" + "Invalid session token" state.
+    let disposed = false;
+    let s: Socket | null = null;
+    const startSocket = () => {
+      if (disposed) return;
+      s = socketIO({ auth: { token: getToken() } });
+      s.on('connect', () => {
+        setConnected(true);
+        setConnError(null);
+        // After a reconnect the backend has fresh socket state (new socket.id,
+        // empty socketWorkspaces map). Re-assert the active workspace so chat
+        // doesn't fail with "Open a workspace first".
+        const ws = workspacesRef.current.find(w => w.id === activeWsIdRef.current);
+        if (ws) s?.emit('chat:set-workspace', backendWsPath(ws));
+      });
+      s.on('disconnect', () => setConnected(false));
+      // A bare "Disconnected" badge tells the user nothing. The backend rejects
+      // handshakes with a specific message ("Origin not allowed" / "Invalid
+      // session token"); surface it so the cause is obvious and fixable.
+      s.on('connect_error', (err: Error) => {
+        setConnected(false);
+        setConnError(err?.message || 'unknown');
+      });
+      setSocket(s);
+    };
+    if (getBootstrapStatus() === 'ok') {
+      startSocket();
+    } else {
+      // Backend was unreachable at boot — it may come up later (slow bind on a
+      // cold start). Connect the moment bootstrap succeeds; otherwise leave the
+      // UI in the explanatory "unreachable" state, which offers a Reload.
+      onBootstrapReady(() => {
+        if (disposed) return;
+        startSocket();
+      });
+    }
+    return () => { disposed = true; s?.disconnect(); };
   }, []);
 
   // ── Poll staging count for GitHub workspaces ──────
@@ -911,7 +930,7 @@ export default function App() {
         />
       )}
 
-      {showSettings && <ProviderSettings onClose={() => setShowSettings(false)} onChange={() => setProviderVersion(v => v + 1)} />}
+      {showSettings && <ProviderSettings onClose={() => setShowSettings(false)} onChange={() => setProviderVersion(v => v + 1)} workspacePath={activeWs?.type === 'local' ? activeWs.path : null} />}
       {showCheckpoints && (
         <CheckpointPanel
           onClose={() => setShowCheckpoints(false)}

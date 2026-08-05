@@ -2,12 +2,13 @@
 // Extracted from the old monolithic index.ts.
 
 import { Router } from 'express';
-import { existsSync, mkdirSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, writeFileSync, rmSync } from 'fs';
 import { join } from 'path';
 import { readDirectoryTree } from '../tree';
 import { addRecent, removeRecent, listRecent } from '../recent';
 import { loadSession, saveSession, getSession } from '../session';
 import { isExistingProject, buildStarterBrief, hasContext } from '../onboard';
+import { state } from '../state';
 
 export function workspaceRoutes(getWorkspace: () => string | null, setWorkspace: (p: string) => void): Router {
   const r = Router();
@@ -37,6 +38,42 @@ export function workspaceRoutes(getWorkspace: () => string | null, setWorkspace:
   });
 
   r.get('/current', (_req, res) => res.json({ path: getWorkspace() }));
+
+  // Delete ElosAgent's per-project data folder (.webide) — memory, chat history,
+  // checkpoints, learning, CONTEXT.md, skills. The project itself is untouched.
+  // The client sends the workspace path explicitly (the global REST workspace can
+  // be pointed at a different tab, so trusting it here would delete the wrong
+  // project's data). We only ever touch <path>/.webide — never the path itself.
+  r.delete('/webide', (req, res) => {
+    const { path } = (req.body || {}) as { path?: unknown };
+    if (typeof path !== 'string' || !path) {
+      return res.status(400).json({ error: 'path required (the local workspace to clean)' });
+    }
+    const target = join(path, '.webide');
+    // Safety: the target must end with exactly ".webide" and the parent must be
+    // an absolute path — never allow deleting anything other than <path>/.webide.
+    if (!/^[a-zA-Z]:[\\/]/.test(path) && !path.startsWith('/')) {
+      return res.status(400).json({ error: 'path must be an absolute local path' });
+    }
+    const base = target.replace(/[\\/]+$/, '');
+    if (base.split(/[\\/]/).pop() !== '.webide') {
+      return res.status(400).json({ error: 'Invalid target' });
+    }
+    if (!existsSync(target)) return res.status(404).json({ error: 'No ElosAgent data in this project (.webide not found)' });
+    try {
+      rmSync(target, { recursive: true, force: true });
+      // Clear the in-memory conversation/tools state for this workspace so a
+      // later message can't resurrect the deleted chat from memory.
+      for (const [sid, wsPath] of state.socketWorkspaces.entries()) {
+        if (wsPath === path) {
+          state.conversations.set(sid, []);
+        }
+      }
+      res.json({ ok: true, path });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  });
 
   // Recent workspaces
   r.get('/recent', (_req, res) => res.json({ recent: listRecent() }));

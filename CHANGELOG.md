@@ -4,6 +4,25 @@
 
 ---
 
+## Hapus Data ElosAgent per Project — 2026-08-05
+
+### Added
+- **`DELETE /api/workspace/webide`** (`backend/src/routes/workspace.ts`): hapus folder data ElosAgent (`.webide/`) pada workspace lokal yang dikirim eksplisit di body — riwayat chat, memory, checkpoint, learning, skills, dan ringkasan project (`CONTEXT.md`). File project **tidak** tersentuh.
+  - Validasi keamanan: path wajib absolut, target wajib berakhiran persis `.webide`, path non-absolut/tanpa path ditolak `400`, folder tak ada → `404`.
+  - Membersihkan juga state in-memory (`state.conversations` per socket) supaya chat yang dihapus tidak "hidup lagi" dari memory.
+  - Alasan path eksplisit: state REST global (`getWorkspace()`) bisa menunjuk tab lain, jadi mempercayainya bisa menghapus data project yang salah.
+- **Danger zone di Settings (⚙)** (`frontend/src/components/ProviderSettings.tsx`): section "ElosAgent data for this project" dengan tombol **Hapus Data ElosAgent untuk project ini** + konfirmasi dua langkah (pola CheckpointPanel). Menampilkan path workspace aktif, nonaktif kalau tidak ada workspace lokal.
+- Setelah sukses, app **reload otomatis** — socket reconnect, `.webide` dibuat ulang bersih (starter brief), tidak ada chat lama yang bisa muncul lagi.
+- i18n lengkap EN + ID (`danger.*`) dan CSS (`panels.css`).
+
+### Verified
+- `npm test`: backend 124/124 + frontend Vitest 25/25 lulus.
+- `npm run build`: backend TypeScript + frontend TypeScript/Vite hijau.
+- E2E via REST: hapus `.webide` berisi `CONTEXT.md` + `memory/old.md` → folder hilang total, project utuh. Edge: path non-absolut/tanpa path → 400, hapus dua kali → 404.
+- E2E UI Playwright: tombol muncul di Settings, konfirmasi tampil, delete + reload sukses, tanpa console error, tidak ada connection banner.
+
+---
+
 ## Module Refactoring — 2026-08-02
 
 ### Changed — Prioritas #5 MULAI.md: pecah file raksasa

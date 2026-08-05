@@ -227,6 +227,17 @@ const en: Dict = {
   'github.orConnect': 'Or connect without pasting a token',
   'github.orPat': 'or use a PAT',
   'github.alsoWorks': 'also works: permission',
+
+  // ── Danger zone (delete ElosAgent data for a project) ──
+  'danger.title': 'ElosAgent data for this project',
+  'danger.desc': 'This deletes the ElosAgent data folder (.webide) in {path} — chat history, memory, checkpoints, learning and the project brief (CONTEXT.md). Your project files are NOT touched. The folder is recreated automatically the next time you open the project.',
+  'danger.noWorkspace': 'Open a local project to clear its ElosAgent data.',
+  'danger.button': 'Delete ElosAgent data for this project',
+  'danger.confirm': 'This permanently deletes the .webide folder (chat history, memory, checkpoints, learning, CONTEXT.md). Your project files are safe. Continue?',
+  'danger.confirmYes': 'Yes, delete',
+  'danger.cancel': 'Cancel',
+  'danger.deleting': 'Deleting…',
+  'danger.done': 'ElosAgent data for this project has been deleted.',
 };
 
 const id: Dict = {
@@ -428,6 +439,17 @@ const id: Dict = {
   'github.orConnect': 'Atau connect tanpa menempel token',
   'github.orPat': 'atau pakai PAT',
   'github.alsoWorks': 'juga bisa: permission',
+
+  // ── Danger zone (hapus data ElosAgent untuk satu project) ──
+  'danger.title': 'Data ElosAgent untuk project ini',
+  'danger.desc': 'Ini menghapus folder data ElosAgent (.webide) di {path} — riwayat chat, memori, checkpoint, learning, dan ringkasan project (CONTEXT.md). File project kamu TIDAK tersentuh. Folder dibuat ulang otomatis saat project dibuka lagi.',
+  'danger.noWorkspace': 'Buka project lokal untuk menghapus data ElosAgent-nya.',
+  'danger.button': 'Hapus Data ElosAgent untuk project ini',
+  'danger.confirm': 'Ini akan menghapus permanen folder .webide (riwayat chat, memori, checkpoint, learning, CONTEXT.md). File project kamu aman. Lanjutkan?',
+  'danger.confirmYes': 'Ya, hapus',
+  'danger.cancel': 'Batal',
+  'danger.deleting': 'Menghapus…',
+  'danger.done': 'Data ElosAgent untuk project ini sudah dihapus.',
 };
 
 const DICTS: Record<Lang, Dict> = { en, id };

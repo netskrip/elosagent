@@ -31,6 +31,50 @@ function isLocalApi(input: RequestInfo | URL): boolean {
   }
 }
 
+/** One bootstrap attempt; returns 'ok' | 'forbidden' | 'unreachable'. */
+async function fetchBootstrap(): Promise<BootstrapStatus> {
+  try {
+    const response = await nativeFetch('/api/health/bootstrap');
+    // 403 = the backend is up but does not trust this origin. Recording it
+    // separately is what lets the UI explain the failure instead of silently
+    // rendering an app whose every request 401s.
+    if (response.status === 403) return 'forbidden';
+    if (!response.ok) return 'unreachable';
+    const data = await response.json();
+    if (data && typeof data.token === 'string') {
+      sessionToken = data.token;
+      bootstrapStatus = 'ok';
+      bootstrapSet?.();
+      return 'ok';
+    }
+    return 'unreachable';
+  } catch {
+    return 'unreachable';
+  }
+}
+
+// `npm run dev` boots Vite and the backend in parallel, so the backend often
+// isn't listening yet when the very first bootstrap fetch fires — landing on
+// ECONNREFUSED. main.tsx calls initializeApi() and only then renders <App>; if
+// that single call failed there was no second chance, leaving getToken() empty
+// and the socket permanently stuck on "Invalid session token". Retry briefly
+// (bounded, backoff) so a merely-slow backend is not mistaken for a dead one.
+// 'forbidden' is terminal and not retried — retrying cannot change the origin.
+const BOOTSTRAP_ATTEMPTS = 10;
+const BOOTSTRAP_BASE_DELAY_MS = 250;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// Fired each time bootstrap succeeds, so code that must not run until the
+// session token exists can wait on it (e.g. the socket, which needs the token).
+let bootstrapSet: (() => void) | null = null;
+export function onBootstrapReady(fn: () => void): void {
+  if (bootstrapStatus === 'ok') { fn(); return; }
+  bootstrapSet = fn;
+}
+
 function installFetchWrapper(): void {
   window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     if (!sessionToken || !isLocalApi(input)) return nativeFetch(input, init);
@@ -47,28 +91,14 @@ export async function initializeApi(): Promise<void> {
   if (initialized) return;
   initialized = true;
   installFetchWrapper();
-  try {
-    const response = await nativeFetch('/api/health/bootstrap');
-    // 403 = the backend is up but does not trust this origin. Recording it
-    // separately is what lets the UI explain the failure instead of silently
-    // rendering an app whose every request 401s.
-    if (response.status === 403) {
-      bootstrapStatus = 'forbidden';
-      return;
-    }
-    if (!response.ok) {
-      bootstrapStatus = 'unreachable';
-      return;
-    }
-    const data = await response.json();
-    if (data && typeof data.token === 'string') {
-      sessionToken = data.token;
-      bootstrapStatus = 'ok';
-    } else {
-      bootstrapStatus = 'unreachable';
-    }
-  } catch {
-    // The UI must still render while the local backend is unavailable.
-    bootstrapStatus = 'unreachable';
+  for (let attempt = 1; attempt <= BOOTSTRAP_ATTEMPTS; attempt++) {
+    const status = await fetchBootstrap();
+    if (status === 'ok') return;
+    if (status === 'forbidden') { bootstrapStatus = status; return; }
+    // 'unreachable' — backend not up yet. Keep retrying until the window closes.
+    bootstrapStatus = status;
+    if (attempt === BOOTSTRAP_ATTEMPTS) return;
+    const backoff = Math.min(BOOTSTRAP_BASE_DELAY_MS * 2 ** (attempt - 1), 3000);
+    await sleep(backoff);
   }
 }
