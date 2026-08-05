@@ -568,6 +568,11 @@ export async function runAgent(
   if (isFirstMessage) {
     globalToolCallCount = 0;
   }
+  // sessionTotal shown in the UI is the running total for THIS turn, not an
+  // ever-growing process-wide accumulator. Reset it at the start of every turn
+  // so the number stays meaningful (and doesn't inflate into the millions).
+  sessionTokenTotal = 0;
+  lastPromptTokens = 0;
 
   // GitHub workspaces have no local filesystem — skip local-only safety nets.
   const isRemote = workspacePath !== null && /^[^/@\s]+\/[^/@\s]+\s*@\s*/.test(workspacePath.trim());

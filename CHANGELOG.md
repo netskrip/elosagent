@@ -4,6 +4,17 @@
 
 ---
 
+## Fix: Angka Pemakaian Token Melonjak — 2026-08-05
+
+### Fixed
+- **`backend/src/agent.ts`** — `sessionTokenTotal` adalah akumulator global yang tidak pernah di-reset antar giliran (`resetToolCallCount` tak pernah dipanggil), sehingga UI menampilkan "session 142.380.324" padahal baru beberapa baris chat. Sekarang di-reset di awal tiap `runAgent` → `session` menampilkan total pemakaian **turn berjalan**, bukan akumulasi proses yang membengkak.
+- Penjelasan: nilai `last turn`/`in`/`cache` adalah ukuran konteks panggilan LLM terakhir (system + tool defs + riwayat + function index), bukan akumulasi Anda. `cache` tinggi = KV-cache hit (prefix statis), itu normal & lebih murah.
+
+### Verified
+- `npm test`: backend 135/135 + frontend 25/25 lulus; `npm run build` backend hijau.
+
+---
+
 ## Function Index — Agent Hafal Lokasi Fungsi — 2026-08-05
 
 ### Added
