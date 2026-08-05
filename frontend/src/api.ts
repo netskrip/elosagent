@@ -75,6 +75,16 @@ export function onBootstrapReady(fn: () => void): void {
   bootstrapSet = fn;
 }
 
+// Re-fetch a fresh session token. Used when the backend restarts: the socket's
+// old token no longer matches, and instead of forcing the user to reload, we
+// grab the new token and reconnect automatically.
+export async function refreshBootstrapToken(): Promise<boolean> {
+  // Reset state so a failed attempt drops us back to 'unreachable' honestly.
+  bootstrapSet = null;
+  const status = await fetchBootstrap();
+  return status === 'ok';
+}
+
 function installFetchWrapper(): void {
   window.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
     if (!sessionToken || !isLocalApi(input)) return nativeFetch(input, init);

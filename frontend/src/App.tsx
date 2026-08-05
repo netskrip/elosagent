@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io as socketIO, Socket } from 'socket.io-client';
-import { getToken, getBootstrapStatus, onBootstrapReady } from './api';
+import { getToken, getBootstrapStatus, onBootstrapReady, refreshBootstrapToken } from './api';
 import FileTree from './components/FileTree';
 import ChatPanel from './components/ChatPanel';
 import type { ToolCallDisplay, FileChange } from './components/ChatPanel';
@@ -367,8 +367,11 @@ export default function App() {
     // UI shows a permanent "Disconnected" + "Invalid session token" state.
     let disposed = false;
     let s: Socket | null = null;
+    let refreshing = false;
+
     const startSocket = () => {
       if (disposed) return;
+      s?.disconnect();
       s = socketIO({ auth: { token: getToken() } });
       s.on('connect', () => {
         setConnected(true);
@@ -384,11 +387,29 @@ export default function App() {
       // handshakes with a specific message ("Origin not allowed" / "Invalid
       // session token"); surface it so the cause is obvious and fixable.
       s.on('connect_error', (err: Error) => {
+        const msg = (err?.message || '').toLowerCase();
         setConnected(false);
+        // The backend restarted → our token is stale. Fetch a fresh one and
+        // reconnect automatically instead of forcing the user to reload.
+        if (msg.includes('token') && !refreshing) {
+          refreshing = true;
+          setConnError(null);
+          refreshBootstrapToken().then(ok => {
+            refreshing = false;
+            if (disposed) return;
+            if (ok) {
+              startSocket(); // reconnect with the new token
+            } else {
+              setConnError(err?.message || 'unknown');
+            }
+          });
+          return;
+        }
         setConnError(err?.message || 'unknown');
       });
       setSocket(s);
     };
+
     if (getBootstrapStatus() === 'ok') {
       startSocket();
     } else {

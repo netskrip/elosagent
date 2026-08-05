@@ -4,6 +4,20 @@
 
 ---
 
+## Fix: Reconnect Otomatis Setelah Backend Restart — 2026-08-05
+
+### Fixed
+- **`frontend/src/App.tsx` + `api.ts`** — saat backend restart, token sesi baru dibuat tetapi halaman browser masih memegang token lama → socket ditolak "Invalid session token" dan app menampilkan "Not connected to the backend", user terpaksa reload manual.
+- Sekarang: saat socket gagal karena token basi, frontend **otomatis ambil token baru** (`refreshBootstrapToken`) lalu **reconnect tanpa perlu reload**. Verifikasi: kill backend → status "Disconnected" → restart backend → status kembali "Connected" otomatis.
+- **`backend` tetap** (perbaikan token per-turn sudah di commit sebelumnya).
+
+### Verified
+- `npm test`: backend 135/135 + frontend 25/25; `npm run build` frontend + backend hijau.
+- E2E Playwright: kill backend → "Disconnected" → restart → auto-reconnect "Connected", tanpa reload manual, tidak ada console error.
+- De-duplikasi: ditemukan **2 instance dev server** bersaing di port 7676 (penyebab "Connection error" acak). Dibersihkan jadi 1 instance yang benar.
+
+---
+
 ## Fix: Angka Pemakaian Token Melonjak — 2026-08-05
 
 ### Fixed
