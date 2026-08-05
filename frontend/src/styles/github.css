@@ -655,7 +655,7 @@ h1, h2, h3, h4 { font-size: inherit; font-weight: inherit; }
 .result-preview-btn { margin-top: 10px; height: 32px; }
 
 /* ── Activity log: clickable titles + expandable output (C2, C5) ────── */
-.term-title-link {
+.term-input-link {
   background: none;
   border: none;
   padding: 0;
@@ -667,19 +667,7 @@ h1, h2, h3, h4 { font-size: inherit; font-weight: inherit; }
   text-decoration-color: rgba(255, 110, 64, 0.4);
   text-underline-offset: 3px;
 }
-.term-title-link:hover { color: var(--coral); text-decoration-color: var(--coral); }
-.term-expand {
-  display: inline-block;
-  margin-top: 6px;
-  padding: 2px 8px;
-  border: 1px solid rgba(245, 240, 225, 0.2);
-  border-radius: 6px;
-  background: transparent;
-  color: rgba(245, 240, 225, 0.7);
-  font-size: 12px;
-  cursor: pointer;
-}
-.term-expand:hover { color: var(--gold); border-color: var(--gold); }
+.term-input-link:hover { color: var(--coral); text-decoration-color: var(--coral); }
 .tools-header {
   display: flex;
   align-items: center;

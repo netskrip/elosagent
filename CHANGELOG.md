@@ -4,6 +4,21 @@
 
 ---
 
+## Tools Panel: Satu Aliran Terminal — 2026-08-05
+
+### Changed
+- **`ToolsPanel.tsx`** — mode tampilan berubah dari **kartu terpisah** (tiap tool = blok dengan border + title bar) menjadi **satu aliran berkelanjutan ala terminal**: tiap tool tampil sebagai segmen kontinu (nomor urut + prompt `❯` + perintah → hasil mengalir di bawahnya), lalu tool berikutnya lanjut. Tidak ada lagi kotak/border per tool.
+- **Truncate output panjang** — output inline dibatasi (`INLINE_MAX_CHARS = 600`), dengan tombol `▾ Show full output` untuk membuka versi penuh (`fullOutput`). Grep/read yang panjang tidak lagi membanjiri panel.
+- Perintah direpresentasikan sebagai baris prompt: `grep "pattern" in path`, `npm test`, dst. Path file tetap bisa diklik untuk membuka di Code tab (penanda garis bawah titik-titik).
+- Status ringkas inline (⟳ running / ✓ done / ✕ failed) — bukan title bar berat.
+- **`styles/panels.css`** — hapus gaya kartu (`term-block`, `term-title`, border) → segmen kontinu; **`styles/github.css`** — bersihkan kelas usang (`term-title-link`, `term-expand` duplikat) jadi `term-input-link`.
+
+### Verified
+- `npm run build` frontend hijau; `npm test` frontend 25/25 lulus.
+- Render Playwright: 4 tool → 4 segmen kontinu, tiap segmen punya nomor + prompt + status, command tampil `grep "..." in path`, truncation menampilkan tombol expand, tanpa gaya kartu lama, tanpa console error.
+
+---
+
 ## Hapus Data ElosAgent per Project — 2026-08-05
 
 ### Added

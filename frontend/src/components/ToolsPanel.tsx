@@ -20,6 +20,10 @@ interface Props {
 
 const FILE_TOOLS = new Set(['read_file', 'write_file', 'edit_file']);
 
+// Cap how much of an output is shown inline. The full output is still one click
+// away ("show more"). This keeps a long grep/read from flooding the terminal.
+const INLINE_MAX_CHARS = 600;
+
 export default function ToolsPanel({ toolCalls, onClear, onOpenFile }: Props) {
   const t = useT();
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -51,51 +55,48 @@ export default function ToolsPanel({ toolCalls, onClear, onOpenFile }: Props) {
         )}
       </div>
       <div className="tools-terminal">
-        {toolCalls.map((tc) => {
+        {toolCalls.map((tc, idx) => {
           const input = safeParse(tc.input);
           const filePath = FILE_TOOLS.has(tc.name) && input.path ? String(input.path) : null;
           const canOpen = !!(filePath && onOpenFile && !tc.isError);
           const isExpanded = !!expanded[tc.id];
           const full = tc.fullOutput ?? tc.output ?? '';
-          const shown = isExpanded ? full : (tc.output ?? '');
-          const truncated = full.length > (tc.output?.length ?? 0);
+          const inline = (tc.output ?? '').length > INLINE_MAX_CHARS
+            ? (tc.output ?? '').slice(0, INLINE_MAX_CHARS)
+            : (tc.output ?? '');
+          const hasMore = full.length > inline.length;
 
           return (
-            <div key={tc.id} className={`term-block ${tc.isError ? 'term-block-error' : ''}`}>
-              {/* Title bar: action + status */}
-              <div className="term-title">
-                <span className="term-title-icon" aria-hidden="true">{toolIcon(tc.name)}</span>
+            <div key={tc.id} className={`term-seg ${tc.isError ? 'term-seg-error' : ''}`}>
+              {/* Command line: prompt + action, like a real terminal input */}
+              <div className="term-input">
+                <span className="term-num" aria-hidden="true">{String(idx + 1).padStart(2, '0')}</span>
+                <span className="term-prompt" aria-hidden="true">❯</span>
                 {canOpen ? (
                   <button
                     type="button"
-                    className="term-title-name term-title-link"
+                    className="term-input-text term-input-link"
                     onClick={() => onOpenFile!(filePath!)}
                     title={t('tools.openFile')}
                   >
-                    {toolTitle(tc.name, input)}
+                    {formatInput(tc.name, input)}
                   </button>
                 ) : (
-                  <span className="term-title-name">{toolTitle(tc.name, input)}</span>
+                  <span className="term-input-text">{formatInput(tc.name, input)}</span>
                 )}
-                <span className="term-title-status">
-                  {!tc.output && <span className="term-status working">⟳ {t('tools.running')}</span>}
+                <span className="term-status">
+                  {!tc.output && <span className="term-status-working">⟳</span>}
                   {tc.output && (tc.isError
-                    ? <span className="term-status error">✕ {t('tools.failed')}</span>
-                    : <span className="term-status done">✓ {t('tools.done')}</span>)}
+                    ? <span className="term-status-error" title={t('tools.failed')}>✕</span>
+                    : <span className="term-status-done" title={t('tools.done')}>✓</span>)}
                 </span>
               </div>
 
-              {/* Input (the action the agent took) — shown as a command line */}
-              <div className="term-input">
-                <span className="term-prompt" aria-hidden="true">❯</span>
-                <pre className="term-pre">{formatInput(tc.name, input)}</pre>
-              </div>
-
-              {/* Output — plain, like terminal stdout/stderr */}
+              {/* Output — plain lines flowing below the command, like stdout */}
               {tc.output && (
                 <div className={`term-output ${tc.isError ? 'term-output-error' : ''}`}>
-                  <pre className="term-pre">{shown}</pre>
-                  {truncated && (
+                  <pre className="term-pre">{isExpanded ? full : inline}</pre>
+                  {hasMore && (
                     <button
                       type="button"
                       className="term-expand"
@@ -120,38 +121,9 @@ function safeParse(jsonStr: string): Record<string, unknown> {
   catch { return {}; }
 }
 
-// Human title of the action (what the agent is doing)
-function toolTitle(name: string, input: Record<string, unknown>): string {
-  switch (name) {
-    case 'read_file': return tr('tool.read', { path: String(input.path || '') });
-    case 'write_file': return tr('tool.write', { path: String(input.path || '') });
-    case 'edit_file': return tr('tool.edit', { path: String(input.path || '') });
-    case 'glob': return tr('tool.glob');
-    case 'grep': return tr('tool.grep', { q: String(input.pattern || '').slice(0, 40) });
-    case 'list_dir': return tr('tool.listDir', { path: String(input.path || '') });
-    case 'run_command': return tr('tool.run', { cmd: String(input.command || '').slice(0, 50) });
-    case 'save_memory': return tr('tool.saveMemory');
-    case 'search_memory': return tr('tool.searchMemory');
-    case 'read_memory': return tr('tool.readMemory');
-    case 'browser_open': return tr('tool.browserOpen', { url: String(input.url || '') });
-    case 'browser_find': return tr('tool.browserFind');
-    case 'browser_click': return tr('tool.browserClick');
-    case 'browser_type': return tr('tool.browserType');
-    case 'browser_console': return tr('tool.browserConsole');
-    case 'browser_network': return tr('tool.browserNetwork');
-    case 'browser_cookies': return tr('tool.browserCookies');
-    case 'browser_get_text': return tr('tool.browserText');
-    case 'browser_eval': return tr('tool.browserEval');
-    case 'browser_close': return tr('tool.browserClose');
-    case 'spawn_subagent': return tr('tool.subagent');
-    case 'enable_tools': return tr('tool.enableTools', { group: String(input.group || '') });
-    default: return name;
-  }
-}
-
-// Input shown as a compact one-line command where possible
+// Input shown as a compact one-line command — the "what the agent is doing"
+// line. Long payloads are cut; the detail is in the output below.
 function formatInput(name: string, input: Record<string, unknown>): string {
-  // For commands/files show the essentials as one line; otherwise JSON.
   switch (name) {
     case 'read_file': case 'write_file': case 'edit_file': case 'list_dir':
       return String(input.path || '(no path)');
@@ -164,24 +136,8 @@ function formatInput(name: string, input: Record<string, unknown>): string {
     case 'browser_open':
       return String(input.url || '');
     case 'spawn_subagent':
-      return String(input.task || '').slice(0, 300) + (String(input.task || '').length > 300 ? '…' : '');
+      return String(input.task || '').slice(0, 120) + (String(input.task || '').length > 120 ? '…' : '');
     default:
-      return JSON.stringify(input, null, 2);
-  }
-}
-
-function toolIcon(name: string): string {
-  switch (name) {
-    case 'read_file': case 'write_file': case 'edit_file': return '📄';
-    case 'glob': case 'list_dir': return '📁';
-    case 'grep': return '🔍';
-    case 'run_command': return '❯';
-    case 'save_memory': case 'search_memory': case 'read_memory': return '🧠';
-    case 'browser_open': case 'browser_find': case 'browser_click': case 'browser_type':
-    case 'browser_console': case 'browser_network': case 'browser_cookies':
-    case 'browser_get_text': case 'browser_eval': case 'browser_close': return '🌐';
-    case 'spawn_subagent': return '🤖';
-    case 'enable_tools': return '⚙️';
-    default: return '🔧';
+      return JSON.stringify(input, null, 2).slice(0, 200) + (JSON.stringify(input, null, 2).length > 200 ? '…' : '');
   }
 }
