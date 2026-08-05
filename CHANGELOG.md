@@ -4,6 +4,48 @@
 
 ---
 
+## Module Refactoring — 2026-08-02
+
+### Changed — Prioritas #5 MULAI.md: pecah file raksasa
+
+**Backend:**
+
+- `backend/src/tools.ts` (66 KB) → `backend/src/tools/` folder:
+  12 small modules + thin dispatcher (`index.ts`). Zero import-path changes needed.
+- `backend/src/index.ts` (62 KB) → `backend/src/` folder structure:
+  `state.ts`, `chat-store.ts`, `tree.ts`, `routes/` (9 route modules), `socket.ts`,
+  `app.ts`, `index.ts` becomes a thin entry point.
+- `backend/src/github.ts` (60 KB) → `backend/src/github/` folder:
+  LFS pure helpers extracted to `github/lfs.ts`; auth/staging/commit/push left in
+  `github/index.ts` due to tight internal state coupling (honest trade-off).
+
+**Frontend:**
+
+- `frontend/src/styles.css` (106 KB) → `styles.css` entry that `@import`s four
+  contiguous sub-files (`styles/{base,chat,panels,github}.css`). Built CSS bundle
+  is byte-identical (73.69 kB) — cascade order preserved.
+- `frontend/src/components/ChatPanel.tsx` (51 KB): notification parsing
+  (`detectSystemNotification`, `splitMessageSegments`, `systemNotificationIcon`),
+  format helpers (`formatTime`, `newSessionId`, `newSessionName`) extracted to
+  `lib/notifications.ts` and `lib/format.ts`; local duplicates removed.
+- `frontend/src/App.tsx` (57 KB): workspace types and pure helpers (`newWsId`,
+  `backendWsPath`, `workspaceDisplayName`) extracted to `lib/workspace.ts`;
+  `BootstrapNotice` moved to `components/BootstrapNotice.tsx`. Stateful hooks
+  intentionally NOT extracted (closure/risk trade-off).
+
+### Added
+
+- Vitest frontend runner (v4.1.10). `frontend/package.json` now has `"test":
+  "vitest run"`; root `npm test` runs both workspaces.
+- `frontend/src/lib/chatState.test.ts` moved from backend (node:test) into
+  frontend (vitest). 10 tests covering `findLiveAssistant` / `shouldApplyHistory`.
+- `frontend/src/lib/notifications.test.ts`: 9 tests for notification parsing rules.
+- `frontend/src/lib/workspace.test.ts`: 6 tests for workspace ID / path helpers.
+- `tasks.md`: per-file refactoring tracker with sub-task checkboxes, risk notes,
+  and append-only progress log.
+
+---
+
 ## Abort Back-off & Push-File Collection Coverage — 2026-08-02
 
 ### Added
